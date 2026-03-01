@@ -19,5 +19,18 @@ let package = Package(
             path: "Sources/DVDPlaybackCore"
         ),
         .testTarget(name: "DVDPlaybackCoreTests", dependencies: ["DVDPlaybackCore"]),
+        .target(
+            name: "CDVDNavBridge",
+            path: "Sources/CDVDNavBridge",
+            publicHeadersPath: "include",
+            cSettings: [
+                .unsafeFlags(["-I../../../ThirdParty/include"]),
+            ],
+            linkerSettings: [
+                .linkedLibrary("dvdnav"),
+                .linkedLibrary("dvdread"),
+                .unsafeFlags(["-L../../../ThirdParty/lib/appletvsimulator"]),
+            ]
+        ),
     ]
 )
