@@ -4,18 +4,55 @@ options:
   deploymentTarget:
     tvOS: "18.0"
 packages:
-  DVDPlaybackCore:
-    path: Packages/DVDPlaybackCore
+  AMSMB2:
+    url: https://github.com/amosavian/AMSMB2
+    from: "3.0.0"
 targets:
   AppleTVDVDPlayer:
     type: application
     platform: tvOS
     sources:
       - Apps/AppleTVDVDPlayer/Sources
+      - path: Packages/DVDPlaybackCore/Sources/DVDPlaybackCore
+        excludes:
+          - "Render/DVDShaders.metal"
+      - path: Packages/DVDBridges/CDVDNavBridge
+        compilerFlags:
+          - "-I$(SRCROOT)/ThirdParty/include"
+      - path: Packages/DVDBridges/CFFmpegBridge
+        compilerFlags:
+          - "-I$(SRCROOT)/ThirdParty/include"
     resources:
       - Apps/AppleTVDVDPlayer/Resources
     dependencies:
-      - package: DVDPlaybackCore
+      - package: AMSMB2
     settings:
       base:
         INFOPLIST_FILE: Apps/AppleTVDVDPlayer/Resources/Info.plist
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/ThirdParty/include"
+          - "$(SRCROOT)/Packages/DVDBridges/CDVDNavBridge/include"
+          - "$(SRCROOT)/Packages/DVDBridges/CFFmpegBridge/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/ThirdParty/lib/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS:
+          - "-ldvdnav"
+          - "-ldvdread"
+          - "-lavformat"
+          - "-lavcodec"
+          - "-lavutil"
+          - "-lswresample"
+          - "-lswscale"
+          - "-lz"
+          - "-lbz2"
+          - "-liconv"
+        SWIFT_OBJC_BRIDGING_HEADER: Apps/AppleTVDVDPlayer/Sources/BridgingHeader.h
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS:
+          - "$(inherited)"
+          - "HAS_DVD_BRIDGES"
+        SWIFT_INCLUDE_PATHS:
+          - "$(BUILD_DIR)/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_SUFFIX)"
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(BUILD_DIR)/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_SUFFIX)/PackageFrameworks"
+          - "$(BUILD_DIR)/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_SUFFIX)"

@@ -1,6 +1,10 @@
 #pragma once
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct CDVDNavHandle CDVDNavHandle;
 
 typedef struct {
@@ -25,3 +29,7 @@ int cdvdnav_set_angle(CDVDNavHandle *handle, int32_t angle);
 int8_t cdvdnav_get_active_audio(CDVDNavHandle *handle);
 int8_t cdvdnav_get_active_spu(CDVDNavHandle *handle);
 int cdvdnav_is_domain_menu(CDVDNavHandle *handle);
+
+#ifdef __cplusplus
+}
+#endif

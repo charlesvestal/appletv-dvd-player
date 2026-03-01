@@ -2,20 +2,16 @@
 #
 # build-third-party.sh
 #
-# Cross-compiles libdvdread, libdvdnav, and FFmpeg for tvOS (appletvos arm64)
-# and the tvOS Simulator (appletvsimulator arm64). Outputs static libraries
-# to ThirdParty/lib/{appletvos,appletvsimulator}/ and headers to
-# ThirdParty/include/.
+# Cross-compiles libdvdread, libdvdnav (via Meson), and FFmpeg for tvOS
+# (appletvos arm64) and tvOS Simulator (appletvsimulator arm64).
 #
-# This script is idempotent: it skips cloning repos that already exist and
-# skips builds whose output libraries are already present.
-#
-# Usage:
-#   ./scripts/build-third-party.sh
+# Outputs static libraries to ThirdParty/lib/{appletvos,appletvsimulator}/
+# and headers to ThirdParty/include/.
 #
 # Prerequisites:
-#   - Xcode (with tvOS SDK) and command-line tools installed
-#   - autoconf, automake, libtool, pkg-config (e.g. via Homebrew)
+#   - Xcode (with tvOS SDK) and command-line tools
+#   - meson, ninja (brew install meson)
+#   - pkg-config (brew install pkg-config)
 #
 set -euo pipefail
 
@@ -28,86 +24,69 @@ OUTPUT_INCLUDE="${PROJECT_ROOT}/ThirdParty/include"
 
 TVOS_MIN_VERSION="18.0"
 
-# Platform configurations: name  arch  sdk
-PLATFORMS=(
-    "appletvos arm64 appletvos"
-    "appletvsimulator arm64 appletvsimulator"
-)
-
 mkdir -p "${BUILD_DIR}" "${OUTPUT_INCLUDE}"
 
-# ---------------------------------------------------------------------------
-# Helper: resolve SDK path
-# ---------------------------------------------------------------------------
-sdk_path() {
-    xcrun --sdk "$1" --show-sdk-path
-}
+sdk_path() { xcrun --sdk "$1" --show-sdk-path; }
 
 # ---------------------------------------------------------------------------
-# Helper: set up cross-compilation environment for a given platform/sdk
-# ---------------------------------------------------------------------------
-setup_env() {
-    local platform="$1" arch="$2" sdk="$3"
-
-    local sysroot
-    sysroot="$(sdk_path "${sdk}")"
-
-    local cc cxx
-    cc="$(xcrun --sdk "${sdk}" --find clang)"
-    cxx="$(xcrun --sdk "${sdk}" --find clang++)"
-
-    local min_version_flag
-    if [ "${platform}" = "appletvos" ]; then
-        min_version_flag="-mtvos-version-min=${TVOS_MIN_VERSION}"
-    else
-        min_version_flag="-mtvos-simulator-version-min=${TVOS_MIN_VERSION}"
-    fi
-
-    local common_flags="-arch ${arch} -isysroot ${sysroot} ${min_version_flag} -fembed-bitcode"
-
-    export CC="${cc}"
-    export CXX="${cxx}"
-    export CFLAGS="${common_flags}"
-    export CXXFLAGS="${common_flags}"
-    export LDFLAGS="${common_flags}"
-    export PKG_CONFIG_PATH="${BUILD_DIR}/install/${platform}/lib/pkgconfig"
-    export PKG_CONFIG_LIBDIR="${PKG_CONFIG_PATH}"
-}
-
-# ---------------------------------------------------------------------------
-# Clone repositories (idempotent)
+# Clone repositories
 # ---------------------------------------------------------------------------
 clone_repos() {
     echo "==> Cloning repositories (if needed)..."
-
     if [ ! -d "${BUILD_DIR}/libdvdread" ]; then
-        echo "    Cloning libdvdread..."
         git clone https://code.videolan.org/videolan/libdvdread.git "${BUILD_DIR}/libdvdread"
-    else
-        echo "    libdvdread already cloned, skipping."
     fi
-
     if [ ! -d "${BUILD_DIR}/libdvdnav" ]; then
-        echo "    Cloning libdvdnav..."
         git clone https://code.videolan.org/videolan/libdvdnav.git "${BUILD_DIR}/libdvdnav"
-    else
-        echo "    libdvdnav already cloned, skipping."
     fi
-
     if [ ! -d "${BUILD_DIR}/FFmpeg" ]; then
-        echo "    Cloning FFmpeg (release/7.1)..."
         git clone --branch release/7.1 --depth 1 https://github.com/FFmpeg/FFmpeg.git "${BUILD_DIR}/FFmpeg"
-    else
-        echo "    FFmpeg already cloned, skipping."
     fi
 }
 
 # ---------------------------------------------------------------------------
-# Build libdvdread for a single platform
+# Generate a Meson cross file for a given tvOS platform
+# ---------------------------------------------------------------------------
+generate_meson_cross_file() {
+    local platform="$1" sdk="$2" outfile="$3"
+    local sysroot cc ar strip
+
+    sysroot="$(sdk_path "${sdk}")"
+    cc="$(xcrun --sdk "${sdk}" --find clang)"
+    ar="$(xcrun --sdk "${sdk}" --find ar)"
+    strip="$(xcrun --sdk "${sdk}" --find strip)"
+
+    local min_flag
+    if [ "${platform}" = "appletvos" ]; then
+        min_flag="-mtvos-version-min=${TVOS_MIN_VERSION}"
+    else
+        min_flag="-mtvos-simulator-version-min=${TVOS_MIN_VERSION}"
+    fi
+
+    cat > "${outfile}" <<EOF
+[binaries]
+c = '${cc}'
+ar = '${ar}'
+strip = '${strip}'
+pkgconfig = '$(which pkg-config)'
+
+[built-in options]
+c_args = ['-arch', 'arm64', '-isysroot', '${sysroot}', '${min_flag}']
+c_link_args = ['-arch', 'arm64', '-isysroot', '${sysroot}', '${min_flag}']
+
+[host_machine]
+system = 'darwin'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# Build libdvdread for one platform using Meson
 # ---------------------------------------------------------------------------
 build_libdvdread() {
-    local platform="$1" arch="$2" sdk="$3"
-    local prefix="${BUILD_DIR}/install/${platform}"
+    local platform="$1" sdk="$2"
     local lib_output="${OUTPUT_LIB}/${platform}/libdvdread.a"
 
     if [ -f "${lib_output}" ]; then
@@ -117,45 +96,32 @@ build_libdvdread() {
 
     echo "    [libdvdread/${platform}] Building..."
 
-    setup_env "${platform}" "${arch}" "${sdk}"
+    local cross_file="${BUILD_DIR}/cross-${platform}.ini"
+    generate_meson_cross_file "${platform}" "${sdk}" "${cross_file}"
 
-    local src="${BUILD_DIR}/libdvdread"
-    local build="${BUILD_DIR}/build-libdvdread-${platform}"
+    local builddir="${BUILD_DIR}/build-libdvdread-${platform}"
+    local prefix="${BUILD_DIR}/install/${platform}"
 
-    mkdir -p "${build}" "${prefix}"
-
-    pushd "${src}" > /dev/null
-
-    if [ ! -f configure ]; then
-        autoreconf -fi
-    fi
-
-    popd > /dev/null
-    pushd "${build}" > /dev/null
-
-    "${src}/configure" \
-        --host="${arch}-apple-darwin" \
+    rm -rf "${builddir}"
+    meson setup "${builddir}" "${BUILD_DIR}/libdvdread" \
+        --cross-file "${cross_file}" \
         --prefix="${prefix}" \
-        --disable-shared \
-        --enable-static \
-        --without-libdvdcss \
-        --disable-apidoc
+        --default-library=static \
+        -Dlibdvdcss=disabled \
+        -Denable_docs=false
 
-    make -j"$(sysctl -n hw.ncpu)"
-    make install
-
-    popd > /dev/null
+    ninja -C "${builddir}"
+    ninja -C "${builddir}" install
 
     mkdir -p "${OUTPUT_LIB}/${platform}"
     cp "${prefix}/lib/libdvdread.a" "${lib_output}"
 }
 
 # ---------------------------------------------------------------------------
-# Build libdvdnav for a single platform
+# Build libdvdnav for one platform using Meson
 # ---------------------------------------------------------------------------
 build_libdvdnav() {
-    local platform="$1" arch="$2" sdk="$3"
-    local prefix="${BUILD_DIR}/install/${platform}"
+    local platform="$1" sdk="$2"
     local lib_output="${OUTPUT_LIB}/${platform}/libdvdnav.a"
 
     if [ -f "${lib_output}" ]; then
@@ -165,49 +131,34 @@ build_libdvdnav() {
 
     echo "    [libdvdnav/${platform}] Building..."
 
-    setup_env "${platform}" "${arch}" "${sdk}"
+    local cross_file="${BUILD_DIR}/cross-${platform}.ini"
+    local builddir="${BUILD_DIR}/build-libdvdnav-${platform}"
+    local prefix="${BUILD_DIR}/install/${platform}"
 
-    # libdvdnav depends on libdvdread; point pkg-config at it
-    export PKG_CONFIG_PATH="${BUILD_DIR}/install/${platform}/lib/pkgconfig"
+    # Point pkg-config at our libdvdread install
+    export PKG_CONFIG_PATH="${prefix}/lib/pkgconfig"
 
-    local src="${BUILD_DIR}/libdvdnav"
-    local build="${BUILD_DIR}/build-libdvdnav-${platform}"
-
-    mkdir -p "${build}" "${prefix}"
-
-    pushd "${src}" > /dev/null
-
-    if [ ! -f configure ]; then
-        autoreconf -fi
-    fi
-
-    popd > /dev/null
-    pushd "${build}" > /dev/null
-
-    "${src}/configure" \
-        --host="${arch}-apple-darwin" \
+    rm -rf "${builddir}"
+    meson setup "${builddir}" "${BUILD_DIR}/libdvdnav" \
+        --cross-file "${cross_file}" \
         --prefix="${prefix}" \
-        --disable-shared \
-        --enable-static \
-        --disable-apidoc
+        --default-library=static \
+        -Denable_docs=false \
+        -Denable_examples=false
 
-    make -j"$(sysctl -n hw.ncpu)"
-    make install
-
-    popd > /dev/null
+    ninja -C "${builddir}"
+    ninja -C "${builddir}" install
 
     mkdir -p "${OUTPUT_LIB}/${platform}"
     cp "${prefix}/lib/libdvdnav.a" "${lib_output}"
 }
 
 # ---------------------------------------------------------------------------
-# Build FFmpeg for a single platform
+# Build FFmpeg for one platform
 # ---------------------------------------------------------------------------
 build_ffmpeg() {
-    local platform="$1" arch="$2" sdk="$3"
-    local prefix="${BUILD_DIR}/install/${platform}"
+    local platform="$1" sdk="$2"
 
-    # Check if all FFmpeg libs are already present
     local all_present=true
     for lib in avformat avcodec avutil swresample swscale; do
         if [ ! -f "${OUTPUT_LIB}/${platform}/lib${lib}.a" ]; then
@@ -222,36 +173,32 @@ build_ffmpeg() {
 
     echo "    [ffmpeg/${platform}] Building..."
 
-    setup_env "${platform}" "${arch}" "${sdk}"
-
-    local sysroot
+    local sysroot cc
     sysroot="$(sdk_path "${sdk}")"
+    cc="$(xcrun --sdk "${sdk}" --find clang)"
 
-    local src="${BUILD_DIR}/FFmpeg"
-    local build="${BUILD_DIR}/build-ffmpeg-${platform}"
+    local prefix="${BUILD_DIR}/install/${platform}"
+    local builddir="${BUILD_DIR}/build-ffmpeg-${platform}"
 
-    mkdir -p "${build}" "${prefix}"
-
-    pushd "${build}" > /dev/null
-
-    local extra_cflags="-arch ${arch} -isysroot ${sysroot} -fembed-bitcode"
-    local extra_ldflags="-arch ${arch} -isysroot ${sysroot}"
-
+    local min_flag
     if [ "${platform}" = "appletvos" ]; then
-        extra_cflags+=" -mtvos-version-min=${TVOS_MIN_VERSION}"
-        extra_ldflags+=" -mtvos-version-min=${TVOS_MIN_VERSION}"
+        min_flag="-mtvos-version-min=${TVOS_MIN_VERSION}"
     else
-        extra_cflags+=" -mtvos-simulator-version-min=${TVOS_MIN_VERSION}"
-        extra_ldflags+=" -mtvos-simulator-version-min=${TVOS_MIN_VERSION}"
+        min_flag="-mtvos-simulator-version-min=${TVOS_MIN_VERSION}"
     fi
 
-    "${src}/configure" \
+    local extra_cflags="-arch arm64 -isysroot ${sysroot} ${min_flag}"
+    local extra_ldflags="-arch arm64 -isysroot ${sysroot} ${min_flag}"
+
+    mkdir -p "${builddir}"
+    pushd "${builddir}" > /dev/null
+
+    "${BUILD_DIR}/FFmpeg/configure" \
         --prefix="${prefix}" \
         --enable-cross-compile \
         --target-os=darwin \
-        --arch="${arch}" \
-        --cc="${CC}" \
-        --cxx="${CXX}" \
+        --arch=aarch64 \
+        --cc="${cc}" \
         --extra-cflags="${extra_cflags}" \
         --extra-ldflags="${extra_ldflags}" \
         --sysroot="${sysroot}" \
@@ -273,15 +220,7 @@ build_ffmpeg() {
         --disable-avdevice \
         --disable-postproc \
         --disable-avfilter \
-        --disable-encoders \
-        --disable-muxers \
-        --disable-bsfs \
-        --disable-filters \
-        --disable-devices \
-        --disable-protocols \
-        --enable-protocol=file \
-        --enable-pic \
-        --pkg-config-flags="--static"
+        --enable-pic
 
     make -j"$(sysctl -n hw.ncpu)"
     make install
@@ -295,57 +234,42 @@ build_ffmpeg() {
 }
 
 # ---------------------------------------------------------------------------
-# Copy headers (once, from the first platform build)
+# Copy headers
 # ---------------------------------------------------------------------------
 copy_headers() {
     echo "==> Copying headers..."
-
     local prefix="${BUILD_DIR}/install/appletvos"
 
-    if [ -d "${prefix}/include/dvdread" ]; then
-        cp -R "${prefix}/include/dvdread" "${OUTPUT_INCLUDE}/"
-    fi
-    if [ -d "${prefix}/include/dvdnav" ]; then
-        cp -R "${prefix}/include/dvdnav" "${OUTPUT_INCLUDE}/"
-    fi
-    for dir in libavformat libavcodec libavutil libswresample libswscale; do
+    for dir in dvdread dvdnav libavformat libavcodec libavutil libswresample libswscale; do
         if [ -d "${prefix}/include/${dir}" ]; then
+            rm -rf "${OUTPUT_INCLUDE}/${dir}"
             cp -R "${prefix}/include/${dir}" "${OUTPUT_INCLUDE}/"
         fi
     done
-
     echo "    Headers copied to ${OUTPUT_INCLUDE}/"
 }
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-main() {
-    echo "============================================"
-    echo " Building third-party libraries for tvOS"
-    echo "============================================"
+echo "============================================"
+echo " Building third-party libraries for tvOS"
+echo "============================================"
 
-    clone_repos
+clone_repos
 
-    for entry in "${PLATFORMS[@]}"; do
-        read -r platform arch sdk <<< "${entry}"
-
-        echo ""
-        echo "--- Platform: ${platform} (${arch}) ---"
-
-        build_libdvdread "${platform}" "${arch}" "${sdk}"
-        build_libdvdnav  "${platform}" "${arch}" "${sdk}"
-        build_ffmpeg     "${platform}" "${arch}" "${sdk}"
-    done
-
-    copy_headers
-
+for platform_sdk in "appletvos appletvos" "appletvsimulator appletvsimulator"; do
+    read -r platform sdk <<< "${platform_sdk}"
     echo ""
-    echo "============================================"
-    echo " Build complete!"
-    echo " Libraries: ${OUTPUT_LIB}/"
-    echo " Headers:   ${OUTPUT_INCLUDE}/"
-    echo "============================================"
-}
+    echo "--- Platform: ${platform} ---"
+    build_libdvdread "${platform}" "${sdk}"
+    build_libdvdnav  "${platform}" "${sdk}"
+    build_ffmpeg     "${platform}" "${sdk}"
+done
 
-main "$@"
+copy_headers
+
+echo ""
+echo "============================================"
+echo " Build complete!"
+echo "============================================"

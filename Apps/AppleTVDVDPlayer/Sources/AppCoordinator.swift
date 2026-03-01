@@ -1,5 +1,4 @@
 import UIKit
-import DVDPlaybackCore
 
 final class AppCoordinator {
     private let navigationController: UINavigationController

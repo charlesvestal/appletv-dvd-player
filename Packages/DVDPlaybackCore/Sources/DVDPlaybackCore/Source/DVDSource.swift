@@ -17,6 +17,11 @@ public struct DVDSource: Equatable, Sendable {
         URL(string: "smb://\(host)")!
     }
 
+    public init?(string: String) {
+        guard let url = URL(string: string) else { return nil }
+        try? self.init(url: url)
+    }
+
     public init(url: URL) throws {
         guard url.scheme == "smb" else {
             throw DVDSourceError.unsupportedScheme(url.scheme ?? "nil")
