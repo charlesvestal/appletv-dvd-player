@@ -1,0 +1,21 @@
+name: AppleTVDVDPlayer
+options:
+  bundleIdPrefix: com.example.dvdplayer
+  deploymentTarget:
+    tvOS: "18.0"
+packages:
+  DVDPlaybackCore:
+    path: Packages/DVDPlaybackCore
+targets:
+  AppleTVDVDPlayer:
+    type: application
+    platform: tvOS
+    sources:
+      - Apps/AppleTVDVDPlayer/Sources
+    resources:
+      - Apps/AppleTVDVDPlayer/Resources
+    dependencies:
+      - package: DVDPlaybackCore
+    settings:
+      base:
+        INFOPLIST_FILE: Apps/AppleTVDVDPlayer/Resources/Info.plist
