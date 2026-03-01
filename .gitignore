@@ -1,0 +1,7 @@
+# macOS
+.DS_Store
+
+# Third-party build outputs
+ThirdParty/lib/
+ThirdParty/include/
+.build-third-party/
