@@ -7,8 +7,17 @@ let package = Package(
     products: [
         .library(name: "DVDPlaybackCore", targets: ["DVDPlaybackCore"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/amosavian/AMSMB2", from: "3.0.0"),
+    ],
     targets: [
-        .target(name: "DVDPlaybackCore", path: "Sources/DVDPlaybackCore"),
+        .target(
+            name: "DVDPlaybackCore",
+            dependencies: [
+                .product(name: "AMSMB2", package: "AMSMB2"),
+            ],
+            path: "Sources/DVDPlaybackCore"
+        ),
         .testTarget(name: "DVDPlaybackCoreTests", dependencies: ["DVDPlaybackCore"]),
     ]
 )
