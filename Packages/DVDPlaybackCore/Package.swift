@@ -32,5 +32,21 @@ let package = Package(
                 .unsafeFlags(["-L../../../ThirdParty/lib/appletvsimulator"]),
             ]
         ),
+        .target(
+            name: "CFFmpegBridge",
+            path: "Sources/CFFmpegBridge",
+            publicHeadersPath: "include",
+            cSettings: [
+                .unsafeFlags(["-I../../../ThirdParty/include"]),
+            ],
+            linkerSettings: [
+                .linkedLibrary("avformat"),
+                .linkedLibrary("avcodec"),
+                .linkedLibrary("avutil"),
+                .linkedLibrary("swresample"),
+                .linkedLibrary("swscale"),
+                .unsafeFlags(["-L../../../ThirdParty/lib/appletvsimulator"]),
+            ]
+        ),
     ]
 )
