@@ -5,3 +5,6 @@
 ThirdParty/lib/
 ThirdParty/include/
 .build-third-party/
+
+# Generated DVD test disc output (regenerable via sample-generator/generate_all.sh)
+sample-generator/output/
