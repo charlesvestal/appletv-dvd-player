@@ -1,6 +1,6 @@
 import Foundation
 
-public protocol SMBClientProtocol: Sendable {
+public protocol SMBClientProtocol: SMBDirectoryListable {
     func contents(atPath path: String, range: Range<UInt64>?) async throws -> Data
     func attributesOfItem(atPath path: String) async throws -> [URLResourceKey: Any]
 }

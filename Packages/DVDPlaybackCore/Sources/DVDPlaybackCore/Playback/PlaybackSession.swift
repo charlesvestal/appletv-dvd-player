@@ -1,6 +1,8 @@
 import Foundation
 import os
 
+private let log = Logger(subsystem: "com.dvdplayer", category: "PlaybackSession")
+
 public protocol PlaybackSessionDelegate: AnyObject, Sendable {
     func playbackSession(_ session: PlaybackSession, didDecodeVideoFrame frame: VideoFrame) async
     func playbackSessionDidStop(_ session: PlaybackSession) async
@@ -52,29 +54,17 @@ public final class PlaybackSession: @unchecked Sendable {
                 } else if seconds > 0 {
                     try await Task.sleep(for: .seconds(seconds))
                 }
-                #if HAS_DVD_BRIDGES
-                if let liveNav = navigator as? LiveDVDNavigator {
-                    try liveNav.stillSkip()
-                }
-                #endif
+                try await skipStill()
 
             case .wait:
-                #if HAS_DVD_BRIDGES
-                if let liveNav = navigator as? LiveDVDNavigator {
-                    try liveNav.waitSkip()
-                }
-                #endif
+                try await skipWait()
 
             case .stop:
                 await delegate?.playbackSessionDidStop(self)
                 stop()
 
             case .vtsChange, .cellChange:
-                #if HAS_DVD_BRIDGES
-                if let liveNav = navigator as? LiveDVDNavigator, liveNav.isInMenu {
-                    await delegate?.playbackSessionDidEnterMenu(self)
-                }
-                #endif
+                await checkMenuState()
 
             case .nop, .navPacket, .highlight, .spuStreamChange,
                  .audioStreamChange, .spuClutChange, .hopChannel:
@@ -90,17 +80,88 @@ public final class PlaybackSession: @unchecked Sendable {
         decoder.flush()
     }
 
-    private func processBlock() async throws {
-        #if HAS_DVD_BRIDGES
-        guard let liveNav = navigator as? LiveDVDNavigator else { return }
-        let blockData = liveNav.lastBlockData()
+    private var blockCount = 0
+    private var demuxVideoCount = 0
+    private var demuxAudioCount = 0
+    private var decodedVideoCount = 0
+    private var decodedAudioCount = 0
 
-        if let videoFrame = try decoder.decodeVideoPacket(blockData, pts: 0) {
-            await delegate?.playbackSession(self, didDecodeVideoFrame: videoFrame)
+    private func processBlock() async throws {
+        let blockData: Data? = getBlockData()
+        guard let blockData else { return }
+
+        blockCount += 1
+
+        // Demux MPEG-2 PS pack → extract video/audio elementary stream data
+        let demuxed = PESDemuxer.demux(sector: blockData)
+
+        if let videoES = demuxed.videoData {
+            demuxVideoCount += 1
+            if let videoFrame = try decoder.decodeVideoPacket(videoES, pts: demuxed.videoPTS) {
+                decodedVideoCount += 1
+                if decodedVideoCount <= 5 {
+                    log.info("Decoded video frame #\(self.decodedVideoCount): \(videoFrame.width)x\(videoFrame.height), \(videoFrame.data.count) bytes, after \(self.blockCount) blocks")
+                }
+                await delegate?.playbackSession(self, didDecodeVideoFrame: videoFrame)
+            }
         }
 
-        if let audioFrame = try decoder.decodeAudioPacket(blockData, pts: 0) {
-            audioOutput.enqueue(audioFrame)
+        if let audioES = demuxed.audioData {
+            demuxAudioCount += 1
+            if let audioFrame = try decoder.decodeAudioPacket(audioES, pts: demuxed.audioPTS) {
+                decodedAudioCount += 1
+            }
+        }
+
+        if blockCount % 500 == 0 {
+            log.info("Block stats: \(self.blockCount) blocks, demuxed \(self.demuxVideoCount) video / \(self.demuxAudioCount) audio, decoded \(self.decodedVideoCount) video / \(self.decodedAudioCount) audio frames")
+        }
+    }
+
+    private func getBlockData() -> Data? {
+        if let playbackNav = navigator as? any PlaybackNavigatorProtocol {
+            return playbackNav.lastBlockData()
+        }
+        #if HAS_DVD_BRIDGES
+        if let liveNav = navigator as? LiveDVDNavigator {
+            return liveNav.lastBlockData()
+        }
+        #endif
+        return nil
+    }
+
+    private func skipStill() async throws {
+        if let playbackNav = navigator as? any PlaybackNavigatorProtocol {
+            try await playbackNav.stillSkip()
+            return
+        }
+        #if HAS_DVD_BRIDGES
+        if let liveNav = navigator as? LiveDVDNavigator {
+            try liveNav.stillSkip()
+        }
+        #endif
+    }
+
+    private func skipWait() async throws {
+        if let playbackNav = navigator as? any PlaybackNavigatorProtocol {
+            try await playbackNav.waitSkip()
+            return
+        }
+        #if HAS_DVD_BRIDGES
+        if let liveNav = navigator as? LiveDVDNavigator {
+            try liveNav.waitSkip()
+        }
+        #endif
+    }
+
+    private func checkMenuState() async {
+        if let playbackNav = navigator as? any PlaybackNavigatorProtocol, playbackNav.isInMenu {
+            await delegate?.playbackSessionDidEnterMenu(self)
+            return
+        }
+        #if HAS_DVD_BRIDGES
+        if let liveNav = navigator as? LiveDVDNavigator, liveNav.isInMenu {
+            await delegate?.playbackSessionDidEnterMenu(self)
         }
         #endif
     }

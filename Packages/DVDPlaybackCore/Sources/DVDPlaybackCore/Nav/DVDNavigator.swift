@@ -21,3 +21,11 @@ public protocol DVDNavigatorProtocol: Sendable {
     func getAngleInfo() async throws -> (current: Int, total: Int)
     func nextEvent() async throws -> DVDNavigationEvent
 }
+
+/// Extended protocol for navigators that provide block data and still/wait skip support.
+public protocol PlaybackNavigatorProtocol: DVDNavigatorProtocol {
+    func lastBlockData() -> Data
+    func stillSkip() async throws
+    func waitSkip() async throws
+    var isInMenu: Bool { get }
+}

@@ -7,9 +7,13 @@ let package = Package(
     products: [
         .library(name: "DVDPlaybackCore", targets: ["DVDPlaybackCore"]),
     ],
+    dependencies: [
+        .package(path: "../DVDKit"),
+    ],
     targets: [
         .target(
             name: "DVDPlaybackCore",
+            dependencies: ["DVDKit"],
             path: "Sources/DVDPlaybackCore",
             exclude: ["Render/DVDShaders.metal"]
         ),

@@ -17,6 +17,15 @@ public struct DVDSource: Equatable, Sendable {
         URL(string: "smb://\(host)")!
     }
 
+    public init(kind: DVDSourceKind, host: String, share: String, path: String, user: String? = nil, password: String? = nil) {
+        self.kind = kind
+        self.host = host
+        self.share = share
+        self.path = path
+        self.user = user
+        self.password = password
+    }
+
     public init?(string: String) {
         guard let url = URL(string: string) else { return nil }
         try? self.init(url: url)

@@ -4,6 +4,7 @@ import CoreVideo
 #if canImport(MetalKit)
 import Metal
 import MetalKit
+import QuartzCore
 #endif
 
 public enum RendererError: Error {
@@ -31,17 +32,32 @@ public final class DVDVideoRenderer: @unchecked Sendable {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
 
-        let ySize = frame.width * frame.height
-        let uvSize = frame.width * (frame.height / 2)
+        // Copy row-by-row to handle CVPixelBuffer stride != width
+        let srcWidth = frame.width
+        let yPlaneSize = srcWidth * frame.height
 
+        // Y plane
         if let yDest = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
-            frame.data.copyBytes(to: yDest.assumingMemoryBound(to: UInt8.self), from: 0..<min(ySize, frame.data.count))
+            let yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            let dst = yDest.assumingMemoryBound(to: UInt8.self)
+            for row in 0..<frame.height {
+                let srcOffset = row * srcWidth
+                let dstOffset = row * yStride
+                guard srcOffset + srcWidth <= frame.data.count else { break }
+                frame.data.copyBytes(to: dst + dstOffset, from: srcOffset..<(srcOffset + srcWidth))
+            }
         }
+
+        // UV plane (half height, full width for interleaved CbCr)
         if let uvDest = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) {
-            let uvStart = ySize
-            let uvEnd = min(uvStart + uvSize, frame.data.count)
-            if uvStart < frame.data.count {
-                frame.data.copyBytes(to: uvDest.assumingMemoryBound(to: UInt8.self), from: uvStart..<uvEnd)
+            let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+            let dst = uvDest.assumingMemoryBound(to: UInt8.self)
+            let uvHeight = frame.height / 2
+            for row in 0..<uvHeight {
+                let srcOffset = yPlaneSize + row * srcWidth
+                let dstOffset = row * uvStride
+                guard srcOffset + srcWidth <= frame.data.count else { break }
+                frame.data.copyBytes(to: dst + dstOffset, from: srcOffset..<(srcOffset + srcWidth))
             }
         }
 
@@ -144,8 +160,14 @@ public final class DVDVideoRenderer: @unchecked Sendable {
 
         guard let yTexture = yTex.flatMap(CVMetalTextureGetTexture),
               let uvTexture = uvTex.flatMap(CVMetalTextureGetTexture),
-              let drawable = metalView.currentDrawable,
-              let rpd = metalView.currentRenderPassDescriptor else { return }
+              let metalLayer = metalView.layer as? CAMetalLayer,
+              let drawable = metalLayer.nextDrawable() else { return }
+
+        let rpd = MTLRenderPassDescriptor()
+        rpd.colorAttachments[0].texture = drawable.texture
+        rpd.colorAttachments[0].loadAction = .clear
+        rpd.colorAttachments[0].storeAction = .store
+        rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
         let cmdBuf = commandQueue.makeCommandBuffer()!
         let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd)!

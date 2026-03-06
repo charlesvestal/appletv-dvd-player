@@ -6,11 +6,13 @@
 #include <libswresample/swresample.h>
 #include <stdlib.h>
 #include <string.h>
+#include <os/log.h>
 
 struct CFFDecoder {
     // Video
     const AVCodec *videoCodec;
     AVCodecContext *videoCtx;
+    AVCodecParserContext *videoParser;
     struct SwsContext *swsCtx;
     AVFrame *videoFrame;
     AVPacket *videoPacket;
@@ -18,6 +20,7 @@ struct CFFDecoder {
     // Audio
     const AVCodec *audioCodec;
     AVCodecContext *audioCtx;
+    AVCodecParserContext *audioParser;
     SwrContext *swrCtx;
     AVFrame *audioFrame;
     AVPacket *audioPacket;
@@ -35,8 +38,10 @@ CFFDecoder *cffdecoder_create(void) {
             avcodec_open2(dec->videoCtx, dec->videoCodec, NULL);
         }
     }
+    dec->videoParser = av_parser_init(AV_CODEC_ID_MPEG2VIDEO);
     dec->videoFrame = av_frame_alloc();
     dec->videoPacket = av_packet_alloc();
+    os_log_info(OS_LOG_DEFAULT, "CFFmpegBridge: created decoder with video parser=%p, audio parser will follow", dec->videoParser);
 
     // Audio decoder: AC3
     dec->audioCodec = avcodec_find_decoder(AV_CODEC_ID_AC3);
@@ -46,6 +51,7 @@ CFFDecoder *cffdecoder_create(void) {
             avcodec_open2(dec->audioCtx, dec->audioCodec, NULL);
         }
     }
+    dec->audioParser = av_parser_init(AV_CODEC_ID_AC3);
     dec->audioFrame = av_frame_alloc();
     dec->audioPacket = av_packet_alloc();
 
@@ -55,6 +61,8 @@ CFFDecoder *cffdecoder_create(void) {
 void cffdecoder_destroy(CFFDecoder *dec) {
     if (!dec) return;
 
+    if (dec->videoParser) av_parser_close(dec->videoParser);
+    if (dec->audioParser) av_parser_close(dec->audioParser);
     if (dec->videoCtx) avcodec_free_context(&dec->videoCtx);
     if (dec->audioCtx) avcodec_free_context(&dec->audioCtx);
     if (dec->swsCtx) sws_freeContext(dec->swsCtx);
@@ -67,17 +75,54 @@ void cffdecoder_destroy(CFFDecoder *dec) {
     free(dec);
 }
 
+// Feed video elementary stream data through the parser, which accumulates
+// chunks and outputs complete MPEG-2 access units (frames) to the decoder.
 int cffdecoder_send_video_packet(CFFDecoder *dec, const uint8_t *data, int size, int64_t pts) {
     if (!dec || !dec->videoCtx) return -1;
 
-    dec->videoPacket->data = (uint8_t *)data;
-    dec->videoPacket->size = size;
-    dec->videoPacket->pts = pts;
+    // Fallback if parser failed to init (shouldn't happen)
+    if (!dec->videoParser) {
+        dec->videoPacket->data = (uint8_t *)data;
+        dec->videoPacket->size = size;
+        dec->videoPacket->pts = pts;
+        int ret = avcodec_send_packet(dec->videoCtx, dec->videoPacket);
+        dec->videoPacket->data = NULL;
+        dec->videoPacket->size = 0;
+        return ret;
+    }
 
-    int ret = avcodec_send_packet(dec->videoCtx, dec->videoPacket);
-    dec->videoPacket->data = NULL;
-    dec->videoPacket->size = 0;
-    return ret;
+    int offset = 0;
+    while (offset < size) {
+        uint8_t *outBuf = NULL;
+        int outSize = 0;
+
+        int consumed = av_parser_parse2(dec->videoParser, dec->videoCtx,
+                                        &outBuf, &outSize,
+                                        data + offset, size - offset,
+                                        pts, AV_NOPTS_VALUE, 0);
+        if (consumed <= 0) break;
+        offset += consumed;
+
+        if (outSize > 0) {
+            // Parser assembled a complete frame — send to decoder
+            dec->videoPacket->data = outBuf;
+            dec->videoPacket->size = outSize;
+            dec->videoPacket->pts = dec->videoParser->pts;
+
+            int ret = avcodec_send_packet(dec->videoCtx, dec->videoPacket);
+
+            if (ret == AVERROR(EAGAIN)) {
+                // Decoder buffer full — drain one frame to make room
+                avcodec_receive_frame(dec->videoCtx, dec->videoFrame);
+                avcodec_send_packet(dec->videoCtx, dec->videoPacket);
+            }
+
+            dec->videoPacket->data = NULL;
+            dec->videoPacket->size = 0;
+        }
+    }
+
+    return 0;
 }
 
 int cffdecoder_recv_video_frame(CFFDecoder *dec, CFFVideoFrame *outFrame) {
@@ -121,17 +166,51 @@ int cffdecoder_recv_video_frame(CFFDecoder *dec, CFFVideoFrame *outFrame) {
     return 0;
 }
 
+// Feed audio elementary stream data through the parser for frame assembly.
 int cffdecoder_send_audio_packet(CFFDecoder *dec, const uint8_t *data, int size, int64_t pts) {
     if (!dec || !dec->audioCtx) return -1;
 
-    dec->audioPacket->data = (uint8_t *)data;
-    dec->audioPacket->size = size;
-    dec->audioPacket->pts = pts;
+    // Fallback if parser failed to init
+    if (!dec->audioParser) {
+        dec->audioPacket->data = (uint8_t *)data;
+        dec->audioPacket->size = size;
+        dec->audioPacket->pts = pts;
+        int ret = avcodec_send_packet(dec->audioCtx, dec->audioPacket);
+        dec->audioPacket->data = NULL;
+        dec->audioPacket->size = 0;
+        return ret;
+    }
 
-    int ret = avcodec_send_packet(dec->audioCtx, dec->audioPacket);
-    dec->audioPacket->data = NULL;
-    dec->audioPacket->size = 0;
-    return ret;
+    int offset = 0;
+    while (offset < size) {
+        uint8_t *outBuf = NULL;
+        int outSize = 0;
+
+        int consumed = av_parser_parse2(dec->audioParser, dec->audioCtx,
+                                        &outBuf, &outSize,
+                                        data + offset, size - offset,
+                                        pts, AV_NOPTS_VALUE, 0);
+        if (consumed <= 0) break;
+        offset += consumed;
+
+        if (outSize > 0) {
+            dec->audioPacket->data = outBuf;
+            dec->audioPacket->size = outSize;
+            dec->audioPacket->pts = dec->audioParser->pts;
+
+            int ret = avcodec_send_packet(dec->audioCtx, dec->audioPacket);
+
+            if (ret == AVERROR(EAGAIN)) {
+                avcodec_receive_frame(dec->audioCtx, dec->audioFrame);
+                avcodec_send_packet(dec->audioCtx, dec->audioPacket);
+            }
+
+            dec->audioPacket->data = NULL;
+            dec->audioPacket->size = 0;
+        }
+    }
+
+    return 0;
 }
 
 int cffdecoder_recv_audio_frame(CFFDecoder *dec, CFFAudioFrame *outFrame) {
@@ -184,6 +263,16 @@ void cffdecoder_flush(CFFDecoder *dec) {
     if (!dec) return;
     if (dec->videoCtx) avcodec_flush_buffers(dec->videoCtx);
     if (dec->audioCtx) avcodec_flush_buffers(dec->audioCtx);
+
+    // Reset parsers so they don't carry stale state across seeks/chapter changes
+    if (dec->videoParser) {
+        av_parser_close(dec->videoParser);
+        dec->videoParser = av_parser_init(AV_CODEC_ID_MPEG2VIDEO);
+    }
+    if (dec->audioParser) {
+        av_parser_close(dec->audioParser);
+        dec->audioParser = av_parser_init(AV_CODEC_ID_AC3);
+    }
 }
 
 void cffdecoder_free_video_frame(CFFVideoFrame *frame) {

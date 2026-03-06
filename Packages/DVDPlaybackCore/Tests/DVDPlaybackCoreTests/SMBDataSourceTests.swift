@@ -37,4 +37,8 @@ final class MockSMBClient: SMBClientProtocol, @unchecked Sendable {
         guard let data = fileContents[path] else { throw URLError(.fileDoesNotExist) }
         return [.fileSizeKey: NSNumber(value: data.count)]
     }
+
+    func contentsOfDirectory(atPath path: String) async throws -> [[URLResourceKey: Any]] {
+        []
+    }
 }

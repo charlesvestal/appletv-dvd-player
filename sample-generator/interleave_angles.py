@@ -470,8 +470,28 @@ def main():
     write_file(ifo_path, ifo_data)
 
     # BUP must match IFO
-    print("  Updating BUP...")
+    print("  Updating VTS BUP...")
     write_file(bup_path, ifo_data)
+
+    # Patch VMG TT_SRPT numberOfAngles for the first title
+    vmg_ifo_path = os.path.join(vts_dir, 'VIDEO_TS.IFO')
+    vmg_bup_path = os.path.join(vts_dir, 'VIDEO_TS.BUP')
+    if os.path.exists(vmg_ifo_path):
+        print("  Patching VMG TT_SRPT numberOfAngles...")
+        vmg_data = read_file(vmg_ifo_path)
+        tt_srpt_sector = read_u32(vmg_data, 0xC4)
+        if tt_srpt_sector > 0:
+            tt_srpt_off = tt_srpt_sector * SECTOR_SIZE
+            nr_titles = read_u16(vmg_data, tt_srpt_off)
+            # Patch numberOfAngles for each title entry (12 bytes each, starting at offset 8)
+            # numberOfAngles is at byte 1 of each entry
+            for t in range(nr_titles):
+                entry_off = tt_srpt_off + 8 + t * 12
+                write_u8(vmg_data, entry_off + 1, num_angles)
+            write_file(vmg_ifo_path, vmg_data)
+            if os.path.exists(vmg_bup_path):
+                write_file(vmg_bup_path, vmg_data)
+            print(f"  VMG: set numberOfAngles={num_angles} for {nr_titles} title(s)")
 
     print("  Multi-angle interleaving complete!")
     print(f"    Angles: {num_angles}")

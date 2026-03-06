@@ -1,4 +1,7 @@
 import UIKit
+import os
+
+private let log = Logger(subsystem: "com.dvdplayer", category: "PlayerVC")
 
 final class PlayerViewController: UIViewController {
     private let source: DVDSource
@@ -46,18 +49,42 @@ final class PlayerViewController: UIViewController {
         playbackTask = Task { [weak self] in
             guard let self else { return }
             do {
+                log.info("Starting playback for \(self.source.path)")
+
                 // Build the data source from SMB
                 let dataSource = try await self.createDataSource()
+                log.info("Data source created")
 
                 // Create navigator and decoder
-                #if canImport(CDVDNavBridge) && canImport(CFFmpegBridge)
-                let navigator = try LiveDVDNavigator(dataSource: dataSource)
-                let decoder = try LiveDVDDecoder()
-                #else
-                // Fallback for builds without C bridges
-                let navigator = StubPlaybackNavigator()
-                let decoder = DVDDecoder()
-                #endif
+                let navigator: any DVDNavigatorProtocol
+                let decoder: any DVDDecoderProtocol
+
+                if source.kind == .videoTSDirectory {
+                    log.info("Creating SMBDVDFileProvider for VIDEO_TS directory")
+                    let fileProvider = SMBDVDFileProvider(
+                        client: try await SMBClientFactory.createClient(
+                            host: source.host, share: source.share,
+                            username: source.user ?? "guest", password: source.password ?? ""),
+                        basePath: source.path)
+                    log.info("Creating NativeDVDNavigator...")
+                    navigator = try await NativeDVDNavigator(provider: fileProvider)
+                    log.info("NativeDVDNavigator created successfully")
+                    #if HAS_DVD_BRIDGES
+                    decoder = try LiveDVDDecoder()
+                    log.info("Using LiveDVDDecoder (FFmpeg)")
+                    #else
+                    decoder = DVDDecoder()
+                    log.info("Using stub DVDDecoder (no FFmpeg)")
+                    #endif
+                } else {
+                    #if HAS_DVD_BRIDGES
+                    navigator = try LiveDVDNavigator(dataSource: dataSource)
+                    decoder = try LiveDVDDecoder()
+                    #else
+                    navigator = StubPlaybackNavigator()
+                    decoder = DVDDecoder()
+                    #endif
+                }
 
                 let audio = DVDAudioOutput()
                 let session = PlaybackSession(navigator: navigator, decoder: decoder, audioOutput: audio)
@@ -68,8 +95,11 @@ final class PlayerViewController: UIViewController {
                     self.view.viewWithTag(999)?.removeFromSuperview()
                 }
 
+                log.info("Starting PlaybackSession...")
                 try await session.start()
+                log.info("PlaybackSession.start() returned normally")
             } catch {
+                log.error("Playback failed: \(error)")
                 await MainActor.run {
                     self.showError("Playback failed: \(error)")
                 }
@@ -84,9 +114,17 @@ final class PlayerViewController: UIViewController {
             username: source.user ?? "guest",
             password: source.password ?? ""
         )
-        // The SMBDataSource provides random-access reads over SMB.
-        // dvdnav will handle sector-level reading through its stream callbacks.
-        return SMBDataSource(client: client, path: source.path)
+
+        switch source.kind {
+        case .iso:
+            return SMBDataSource(client: client, path: source.path)
+        case .videoTSDirectory:
+            let catalog = try await VideoTSCatalog.fromSMBDirectory(
+                client: client, path: source.path)
+            let files = catalog.allFilesSorted.map { (name: $0.name, size: $0.size) }
+            return VideoTSVirtualISO(
+                client: client, basePath: source.path, files: files)
+        }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -137,6 +175,7 @@ extension PlayerViewController: PlaybackSessionDelegate {
     }
 
     func playbackSessionDidStop(_ session: PlaybackSession) async {
+        log.info("PlaybackSession stopped — popping view controller")
         await MainActor.run {
             navigationController?.popViewController(animated: true)
         }
