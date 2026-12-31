@@ -1,7 +1,20 @@
 import DVDPlaybackCore
 import SwiftUI
 
-/// Audio, subtitles, angle and chapter, over the running film.
+extension PictureMode {
+    static let key = "pictureMode"
+    static var saved: PictureMode { UserDefaults.standard.string(forKey: key).flatMap(PictureMode.init) ?? .original }
+
+    var name: String {
+        switch self {
+        case .original: "Original"
+        case .zoom: "Zoom"
+        case .stretch: "Stretch"
+        }
+    }
+}
+
+/// Audio, subtitles, picture, angle and chapter, over the running film.
 struct OptionsView: View {
     enum Action { case discMenu, close, done }
 
@@ -10,6 +23,7 @@ struct OptionsView: View {
     let session: PlaybackSession
     let perform: (Action) -> Void
     @State private var options = DiscOptions()
+    @AppStorage(PictureMode.key) private var pictureMode = PictureMode.original
 
     var body: some View {
         VStack(alignment: .leading, spacing: 30) {
@@ -30,6 +44,15 @@ struct OptionsView: View {
                 if !options.subtitleTracks.isEmpty {
                     picker("Subtitles", icon: "captions.bubble", value: subtitles,
                            choices: [(-1, "Off")] + options.subtitleTracks.map { ($0.id, $0.name) })
+                }
+                if !options.isInMenu {
+                    Menu {
+                        Picker("Picture", selection: $pictureMode) {
+                            ForEach(PictureMode.allCases, id: \.self) { Text($0.name).tag($0) }
+                        }
+                    } label: {
+                        Label("Picture", systemImage: "aspectratio")
+                    }
                 }
                 if options.angleCount > 1 {
                     picker("Angle", icon: "video", value: angle,

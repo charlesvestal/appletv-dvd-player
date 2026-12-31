@@ -178,6 +178,7 @@ public final class PlaybackSession: @unchecked Sendable {
         if let highlights = nav.highlights, highlights.isNew, let time = timeline.map(Int64(highlights.startPTS)),
            time > start, time < timeline.end { highlightTime = time }
         output.enqueue(.highlights(nav.highlights), at: highlightTime)
+        output.enqueue(.menu(nav.highlights != nil || (navigator as? NativeDVDNavigator)?.isInMenu == true), at: start)
 
         // Wait for the first picture, but not forever if it is damaged.
         let queued = start - startTime

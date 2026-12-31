@@ -6,10 +6,15 @@ import QuartzCore
 public final class PlayerLayer: CALayer, @unchecked Sendable {
     private let output: SampleBufferOutput
     private let overlayLayer = CALayer()
+    /// Menus always show the whole picture, so that no button is cut off.
+    public var pictureMode = PictureMode.original {
+        didSet { place() }
+    }
 
     public init(output: SampleBufferOutput) {
         self.output = output
         super.init()
+        masksToBounds = true
         addSublayer(output.layer)
         addSublayer(overlayLayer)
     }
@@ -30,9 +35,20 @@ public final class PlayerLayer: CALayer, @unchecked Sendable {
     private func place() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let mode = output.overlay.showsMenu ? .original : pictureMode
+        let gravity: AVLayerVideoGravity = switch mode {
+        case .original: .resizeAspect
+        case .zoom: .resizeAspectFill
+        case .stretch: .resize
+        }
+        let video = output.layer
+        MainActor.assumeIsolated { video.videoGravity = gravity }
         output.layer.frame = bounds
-        overlayLayer.frame = AVMakeRect(
-            aspectRatio: CGSize(width: output.overlay.aspectRatio, height: 1), insideRect: bounds)
+        var frame = mode.frame(aspectRatio: output.overlay.aspectRatio, in: bounds)
+        if mode == .zoom, let rows = output.overlay.subtitleRows {
+            frame.origin.y += PictureMode.subtitleShift(rows: rows, picture: frame, in: bounds)
+        }
+        overlayLayer.frame = frame
         CATransaction.commit()
     }
 

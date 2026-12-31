@@ -11,6 +11,8 @@ public struct Subpicture: Sendable, Equatable {
     public var colors: UInt32 = 0
     /// Show this even when subtitles are off.
     public var isForced = false
+
+    public init() {}
 }
 
 /// A change of what the overlay shows. A nil subpicture clears it.

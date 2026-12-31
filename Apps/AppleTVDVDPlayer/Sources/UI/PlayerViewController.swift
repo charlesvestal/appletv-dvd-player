@@ -12,6 +12,7 @@ private let log = Logger(subsystem: "com.dvdplayer", category: "Player")
 /// On a menu, the arrows and select go to the disc. During a film, left and right change the
 /// chapter, and select opens the options. Holding select opens them everywhere. Back goes
 /// up one level: from the film to its menu, up through the menus, then out of the player.
+/// Holding Play/Pause offers to return to the list. tvOS keeps holding Back for itself.
 final class PlayerViewController: UIViewController {
     private let disc: Disc
     private let share: any SMBFiles
@@ -30,6 +31,7 @@ final class PlayerViewController: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .large)
     private let status = StatusLabel()
     private var selectWasHeld = false
+    private var playPauseWasHeld = false
 
     /// Show the player over everything else.
     static func present(_ disc: Disc, share: any SMBFiles) {
@@ -117,6 +119,8 @@ final class PlayerViewController: UIViewController {
     }
 
     @objc private func refresh() {
+        let mode = PictureMode.saved
+        if playerLayer.pictureMode != mode { playerLayer.pictureMode = mode }
         playerLayer.update(selectedButton: session?.selectedButton ?? 0)
         if output.time > 0, spinner.isAnimating { spinner.stopAnimating() }
         let isPlaying = session != nil && session?.isPaused == false
@@ -185,7 +189,9 @@ final class PlayerViewController: UIViewController {
             case .downArrow: move(.down)
             case .leftArrow: move(.left)
             case .rightArrow: move(.right)
-            case .playPause: playPause()
+            case .playPause:
+                playPauseWasHeld = false
+                perform(#selector(playPauseHeld), with: nil, afterDelay: 0.6)
             case .select:
                 selectWasHeld = false
                 perform(#selector(selectHeld), with: nil, afterDelay: 0.6)
@@ -196,7 +202,7 @@ final class PlayerViewController: UIViewController {
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         for press in presses {
-            guard presentedViewController == nil else {
+            guard presentedViewController == nil || press.type == .playPause else {
                 super.pressesEnded([press], with: event)
                 continue
             }
@@ -204,7 +210,10 @@ final class PlayerViewController: UIViewController {
             case .select:
                 cancelHold()
                 if !selectWasHeld { select() }
-            case .upArrow, .downArrow, .leftArrow, .rightArrow, .playPause: break
+            case .playPause:
+                cancelHold()
+                if !playPauseWasHeld { playPause() }
+            case .upArrow, .downArrow, .leftArrow, .rightArrow: break
             default: super.pressesEnded([press], with: event)
             }
         }
@@ -217,11 +226,33 @@ final class PlayerViewController: UIViewController {
 
     private func cancelHold() {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(selectHeld), object: nil)
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(playPauseHeld), object: nil)
     }
 
     @objc private func selectHeld() {
         selectWasHeld = true
         showOptions()
+    }
+
+    @objc private func playPauseHeld() {
+        playPauseWasHeld = true
+        guard !(presentedViewController is UIAlertController) else { return }
+        if presentedViewController != nil {
+            dismiss(animated: true) { [weak self] in self?.askToLeave() }
+        } else {
+            askToLeave()
+        }
+    }
+
+    private func askToLeave() {
+        let wasPaused = session?.isPaused ?? true
+        session?.setPaused(true)
+        let alert = UIAlertController(title: "Return to the List?", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Return to List", style: .default) { [weak self] _ in self?.close() })
+        alert.addAction(UIAlertAction(title: "Keep Watching", style: .cancel) { [weak self] _ in
+            if !wasPaused { self?.session?.setPaused(false) }
+        })
+        present(alert, animated: true)
     }
 
     /// Swipes move between buttons only. During a film they would be easy to make by accident.

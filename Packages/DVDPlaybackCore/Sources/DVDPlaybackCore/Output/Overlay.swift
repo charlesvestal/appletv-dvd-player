@@ -8,6 +8,7 @@ public final class Overlay: @unchecked Sendable {
     public enum Change: Sendable {
         case subpicture(Subpicture?, palette: [UInt32])
         case highlights(ButtonHighlights?)
+        case menu(Bool)
     }
 
     private let lock = NSLock()
@@ -15,6 +16,7 @@ public final class Overlay: @unchecked Sendable {
     private var subpicture: Subpicture?
     private var palette: [UInt32] = []
     private var highlights: ButtonHighlights?
+    private var isMenu = false
     private var videoSize = (width: 0, height: 0)
     private var aspect: CGFloat = 4 / 3
     private var drawnButton: Int?
@@ -30,6 +32,23 @@ public final class Overlay: @unchecked Sendable {
 
     /// Shape of the whole picture on screen.
     var aspectRatio: CGFloat { lock.withLock { aspect } }
+
+    /// Whether a menu is on screen.
+    var showsMenu: Bool { lock.withLock { isMenu } }
+
+    /// Top and bottom of the visible part of the subtitles, from 0 to 1 of the picture height.
+    var subtitleRows: ClosedRange<CGFloat>? {
+        lock.withLock {
+            guard let subpicture, subpicture.width > 0, videoSize.height > 0 else { return nil }
+            // Text is often smaller than its subpicture. Look for pixels that are not transparent.
+            func isVisible(_ index: Int) -> Bool { subpicture.colors >> (UInt32(subpicture.pixels[index] & 3) * 4) & 0xF != 0 }
+            guard let first = subpicture.pixels.indices.first(where: isVisible),
+                  let last = subpicture.pixels.indices.last(where: isVisible) else { return nil }
+            let height = CGFloat(videoSize.height)
+            return CGFloat(subpicture.y + first / subpicture.width) / height
+                ... CGFloat(subpicture.y + last / subpicture.width + 1) / height
+        }
+    }
 
     func add(_ change: Change, at time: Int64) {
         lock.withLock {
@@ -66,6 +85,9 @@ public final class Overlay: @unchecked Sendable {
                 case .highlights(let new):
                     if new?.buttons != highlights?.buttons || new?.colors != highlights?.colors { needsDrawing = true }
                     highlights = new
+                case .menu(let new):
+                    if new != isMenu { needsDrawing = true }
+                    isMenu = new
                 }
             }
             guard needsDrawing || drawnButton != selectedButton else { return .unchanged }

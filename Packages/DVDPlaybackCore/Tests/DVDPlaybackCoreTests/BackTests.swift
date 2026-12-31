@@ -59,7 +59,8 @@ final class BackTests: XCTestCase {
             let navigator = try await NativeDVDNavigator(provider: FolderProvider(folder: disc.appendingPathComponent("VIDEO_TS")))
             guard var current = try await screen(navigator) else { continue }
             if current.isFilm {
-                guard navigator.goBack() else { continue }
+                // Without a menu to open, watch until the disc shows one.
+                _ = navigator.goBack()
                 // Some discs show their logos before the menu. Going back again must leave.
                 for _ in 0..<1500 where current.isFilm && round > 0 {
                     guard let next = try await screen(navigator) else { break }

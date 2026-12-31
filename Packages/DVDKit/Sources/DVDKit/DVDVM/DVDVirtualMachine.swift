@@ -410,7 +410,12 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     public func callMenu() -> Bool {
         if domain == .vtsm, let menus = currentVTS?.menus, menus.index(ofMenu: 3) == currentPGCIndex { return false }
         let point = makeResumePoint(cell: 0)
-        guard openMenu(.vtsMenu(vts: nil, title: nil, id: 3)) || openMenu(.vmgmMenu(id: 2)) else { return false }
+        guard openMenu(.vtsMenu(vts: nil, title: nil, id: 3)) || openMenu(.vmgmMenu(id: 2)) else {
+            // Some discs do not say where their menu is, but it may have been on screen before.
+            guard domain == .title, let topMenu else { return false }
+            show(topMenu)
+            return true
+        }
         resumePoint = point
         userJumpCount += 1
         menusAbove = []
