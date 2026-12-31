@@ -42,19 +42,27 @@ public final class PlaybackSession: @unchecked Sendable {
         try audioOutput.start()
 
         while _isRunning.withLock({ $0 }) {
+            try Task.checkCancellation()
             let event = try await navigator.nextEvent()
+            if case .stillFrame = event {} else { stillStart = nil }
 
             switch event {
             case .block:
                 try await processBlock()
 
             case .stillFrame(let seconds):
-                if seconds == 0xFF {
-                    // Infinite still — wait for user input
-                } else if seconds > 0 {
-                    try await Task.sleep(for: .seconds(seconds))
+                // The navigator repeats this event until the still ends.
+                if stillStart == nil {
+                    stillStart = .now
+                    try await showBufferedFrames()
                 }
-                try await skipStill()
+                // 255 means wait for the user.
+                if seconds != 0xFF, let start = stillStart, start.duration(to: .now) >= .seconds(seconds) {
+                    stillStart = nil
+                    try await skipStill()
+                } else {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
 
             case .wait:
                 try await skipWait()
@@ -63,7 +71,11 @@ public final class PlaybackSession: @unchecked Sendable {
                 await delegate?.playbackSessionDidStop(self)
                 stop()
 
-            case .vtsChange, .cellChange:
+            case .vtsChange:
+                try await showBufferedFrames()
+                await checkMenuState()
+
+            case .cellChange:
                 await checkMenuState()
 
             case .nop, .navPacket, .highlight, .spuStreamChange,
@@ -80,6 +92,15 @@ public final class PlaybackSession: @unchecked Sendable {
         decoder.flush()
     }
 
+    private var stillStart: ContinuousClock.Instant?
+
+    /// Output the frames the decoder still holds, so the last picture of a menu appears.
+    private func showBufferedFrames() async throws {
+        let frames = try decoder.finish()
+        for frame in frames.video { await delegate?.playbackSession(self, didDecodeVideoFrame: frame) }
+        for frame in frames.audio { audioOutput.enqueue(frame) }
+    }
+
     private var blockCount = 0
     private var demuxVideoCount = 0
     private var demuxAudioCount = 0
@@ -93,11 +114,12 @@ public final class PlaybackSession: @unchecked Sendable {
         blockCount += 1
 
         // Demux MPEG-2 PS pack → extract video/audio elementary stream data
-        let demuxed = PESDemuxer.demux(sector: blockData)
+        let audioStreamID = (navigator as? any PlaybackNavigatorProtocol).map { $0.audioStreamID ?? 0 }
+        let demuxed = PESDemuxer.demux(sector: blockData, audioStreamID: audioStreamID ?? 0x80)
 
         if let videoES = demuxed.videoData {
             demuxVideoCount += 1
-            if let videoFrame = try decoder.decodeVideoPacket(videoES, pts: demuxed.videoPTS) {
+            for videoFrame in try decoder.decodeVideo(videoES, pts: demuxed.videoPTS) {
                 decodedVideoCount += 1
                 if decodedVideoCount <= 5 {
                     log.info("Decoded video frame #\(self.decodedVideoCount): \(videoFrame.width)x\(videoFrame.height), \(videoFrame.data.count) bytes, after \(self.blockCount) blocks")
@@ -108,8 +130,9 @@ public final class PlaybackSession: @unchecked Sendable {
 
         if let audioES = demuxed.audioData {
             demuxAudioCount += 1
-            if let audioFrame = try decoder.decodeAudioPacket(audioES, pts: demuxed.audioPTS) {
+            for audioFrame in try decoder.decodeAudio(audioES, pts: demuxed.audioPTS) {
                 decodedAudioCount += 1
+                audioOutput.enqueue(audioFrame)
             }
         }
 

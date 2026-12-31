@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # DVD Test Disc Generator
-# Generates 12 synthetic DVD-Video disc images for testing DVD player implementations.
+# Generates 13 synthetic DVD-Video disc images for testing DVD player implementations.
 # Requirements: ffmpeg, dvdauthor, spumux
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-OUTPUT_BASE="$SCRIPT_DIR/output"
+OUTPUT_BASE="${OUTPUT_BASE:-$SCRIPT_DIR/output}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -92,7 +92,6 @@ build_disc_01() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 01 complete"
 }
@@ -134,7 +133,6 @@ build_disc_02() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 02 complete"
 }
@@ -167,7 +165,6 @@ build_disc_03() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 03 complete"
 }
@@ -223,7 +220,6 @@ build_disc_04() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 04 complete"
 }
@@ -295,7 +291,6 @@ XMLEOF
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 05 complete"
 }
@@ -336,7 +331,6 @@ build_disc_06() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 06 complete"
 }
@@ -385,7 +379,6 @@ build_disc_07() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 07 complete"
 }
@@ -428,7 +421,6 @@ build_disc_08() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 08 complete"
 }
@@ -477,7 +469,6 @@ build_disc_09() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 09 complete"
 }
@@ -523,7 +514,6 @@ build_disc_10() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
 
   # Remove any extra VTS files dvdauthor may have created
   rm -f "$disc_dir/VIDEO_TS/VTS_02_"* "$disc_dir/VIDEO_TS/VTS_03_"*
@@ -574,7 +564,6 @@ build_disc_11() {
 XMLEOF
 
   dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 11 complete"
 }
@@ -608,9 +597,122 @@ build_disc_12() {
 XMLEOF
 
   VIDEO_FORMAT=PAL dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
-  VIDEO_FORMAT=PAL dvdauthor -T -o "$disc_dir" 2>&1 | sed 's/^/  /'
   verify_disc "$disc_dir"
   log "Disc 12 complete"
+}
+
+########################################################################
+# DISC 13: Real menus with highlights, audio choice, cell commands, resume
+########################################################################
+
+# gen_menu <output.mpg> <tmp_prefix> <color> [duration]: menu with three stacked buttons
+gen_menu() {
+  local out="$1" prefix="$2" color="$3" dur="${4:-1}"
+  local n y boxes="" outlines="" sep=""
+  for n in 0 1 2; do
+    y=$((120 + n * 90))
+    boxes="${boxes}${sep}drawbox=x=160:y=${y}:w=400:h=60:color=white:t=fill"
+    outlines="${outlines}${sep}drawbox=x=160:y=${y}:w=400:h=60:color=COLOR:t=8:replace=1"
+    sep=","
+  done
+  ffmpeg -y -f lavfi -i "color=c=${color}:size=720x480:rate=29.97,${boxes}" \
+         -f lavfi -i "sine=frequency=300:sample_rate=48000" -t "$dur" \
+         -aspect 4:3 -target ntsc-dvd "${prefix}_plain.mpg" 2>/dev/null
+  local state
+  for state in "highlight:yellow" "select:red"; do
+    ffmpeg -y -f lavfi -i "color=c=black@0:size=720x480,format=rgba,${outlines//COLOR/${state#*:}}" \
+           -frames:v 1 "${prefix}_${state%%:*}.png" 2>/dev/null
+  done
+  cat > "${prefix}.xml" <<XMLEOF
+<subpictures format="NTSC">
+  <stream>
+    <spu start="00:00:00.00" force="yes" transparent="000000"
+         highlight="${prefix}_highlight.png" select="${prefix}_select.png">
+      <button name="1" x0="160" y0="120" x1="560" y1="180" up="3" down="2" left="1" right="1" />
+      <button name="2" x0="160" y0="210" x1="560" y1="270" up="1" down="3" left="2" right="2" />
+      <button name="3" x0="160" y0="300" x1="560" y1="360" up="2" down="1" left="3" right="3" />
+    </spu>
+  </stream>
+</subpictures>
+XMLEOF
+  spumux -m dvd "${prefix}.xml" < "${prefix}_plain.mpg" > "$out" 2> "${prefix}.log" || {
+    err "spumux failed:"; cat "${prefix}.log" >&2; return 1
+  }
+}
+
+build_disc_13() {
+  echo ""
+  echo "============================================"
+  echo "  Disc 13: menus"
+  echo "============================================"
+  local disc_dir="$OUTPUT_BASE/disc_13_menus"
+  local tmp_dir="$disc_dir/tmp"
+  mkdir -p "$tmp_dir"
+
+  gen_menu "$tmp_dir/main.mpg" "$tmp_dir/main" navy
+  gen_menu "$tmp_dir/root.mpg" "$tmp_dir/root" darkgreen
+  gen_menu "$tmp_dir/audio.mpg" "$tmp_dir/audio" maroon
+  gen_clip "$tmp_dir/title2.mpg" gray 6 660
+
+  # Title 1: moving picture and two audio tracks
+  ffmpeg -y -f lavfi -i "testsrc2=size=720x480:rate=29.97" \
+         -f lavfi -i "sine=frequency=440:sample_rate=48000" \
+         -f lavfi -i "sine=frequency=880:sample_rate=48000" \
+         -map 0:v -map 1:a -map 2:a -t 9 -aspect 4:3 -target ntsc-dvd \
+         "$tmp_dir/title1.mpg" 2>/dev/null
+
+  cat > "$tmp_dir/dvd.xml" <<XMLEOF
+<dvdauthor dest="$disc_dir">
+  <vmgm>
+    <fpc> g0 = 1; jump vmgm menu entry title; </fpc>
+    <menus>
+      <pgc entry="title">
+        <vob file="$tmp_dir/main.mpg" pause="inf" />
+        <button name="1"> jump title 1; </button>
+        <button name="2"> jump titleset 1 menu entry root; </button>
+        <button name="3"> g1 = 7; jump title 2; </button>
+      </pgc>
+    </menus>
+  </vmgm>
+  <titleset>
+    <menus>
+      <pgc entry="root">
+        <pre> button = 2048; </pre>
+        <vob file="$tmp_dir/root.mpg" pause="inf" />
+        <button name="1"> audio = 1; resume; </button>
+        <button name="2"> jump menu entry audio; </button>
+        <button name="3"> jump title 1 chapter 2; </button>
+      </pgc>
+      <pgc entry="audio">
+        <vob file="$tmp_dir/audio.mpg" pause="2" />
+        <button name="1"> audio = 0; jump menu entry root; </button>
+        <button name="2"> audio = 1; jump menu entry root; </button>
+        <button name="3"> g2 = g2 + 1; </button>
+        <post> if (g2 gt 1) jump menu entry root; g2 = g2 + 1; jump cell 1; </post>
+      </pgc>
+    </menus>
+    <titles>
+      <audio lang="en" />
+      <audio lang="fr" />
+      <pgc>
+        <vob file="$tmp_dir/title1.mpg" chapters="0,3,6" />
+        <post> call menu entry root; </post>
+      </pgc>
+      <pgc>
+        <vob file="$tmp_dir/title2.mpg">
+          <cell start="0" end="3" chapter="1"> g1 = g1 - 7; </cell>
+          <cell start="3" end="-1" />
+        </vob>
+        <post> if (g1 eq 0) { g1 = 5; call vmgm menu entry title; } exit; </post>
+      </pgc>
+    </titles>
+  </titleset>
+</dvdauthor>
+XMLEOF
+
+  dvdauthor -x "$tmp_dir/dvd.xml" 2>&1 | sed 's/^/  /'
+  verify_disc "$disc_dir"
+  log "Disc 13 complete"
 }
 
 ########################################################################
@@ -619,30 +721,40 @@ XMLEOF
 
 echo "=========================================="
 echo "  DVD Test Disc Generator"
-echo "  Generating 12 test discs..."
+echo "  Generating 13 test discs..."
 echo "=========================================="
 
 # Clean previous output
 rm -rf "$OUTPUT_BASE"
 mkdir -p "$OUTPUT_BASE"
 
-build_disc_01
-build_disc_02
-build_disc_03
-build_disc_04
-build_disc_05
-build_disc_06
-build_disc_07
-build_disc_08
-build_disc_09
-build_disc_10
-build_disc_11
-build_disc_12
+# Discs do not depend on each other. Build a few at a time to share the CPU.
+pids=()
+failed=0
+for n in 01 02 03 04 05 06 07 08 09 10 11 12 13; do
+  "build_disc_$n" > "$OUTPUT_BASE/disc_$n.log" 2>&1 &
+  pids+=("$!")
+  if [ "${#pids[@]}" -eq 4 ]; then
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    pids=()
+  fi
+done
+for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || failed=1; done
+if [ "$failed" -ne 0 ]; then
+  err "A disc failed to build. See $OUTPUT_BASE/disc_*.log"
+  exit 1
+fi
 
 # Clean up temporary source files (regenerated each run)
 for tmp in "$OUTPUT_BASE"/disc_*/tmp; do
   rm -rf "$tmp"
 done
+
+if pkg-config --exists dvdnav dvdread 2>/dev/null; then
+  "$SCRIPT_DIR/../tools/dvdnav-reference/make-traces.sh" "$OUTPUT_BASE"
+else
+  warn "libdvdnav is not installed, so TraceTests will be skipped"
+fi
 
 echo ""
 echo "=========================================="

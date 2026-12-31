@@ -23,9 +23,8 @@ final class DVDDecoderTests: XCTestCase {
         XCTAssertNotNil(decoder)
     }
 
-    func testDecoderReturnsNilBeforeImplementation() throws {
+    func testPlaceholderDecoderReturnsNoFrames() throws {
         let decoder = DVDDecoder()
-        let frame = try decoder.decodeVideoPacket(Data(count: 100), pts: 0)
-        XCTAssertNil(frame)
+        XCTAssertTrue(try decoder.decodeVideo(Data(count: 100), pts: 0).isEmpty)
     }
 }

@@ -1,20 +1,10 @@
 import Foundation
 
-/// Placeholder decoder - real implementation will use CFFmpegBridge when FFmpeg is built
+/// Decoder that produces no frames. Used in builds without FFmpeg.
 public final class DVDDecoder: DVDDecoderProtocol, @unchecked Sendable {
     public init() {}
-
-    public func decodeVideoPacket(_ data: Data, pts: Int64) throws -> VideoFrame? {
-        // TODO: implement with CFFmpegBridge
-        nil
-    }
-
-    public func decodeAudioPacket(_ data: Data, pts: Int64) throws -> AudioFrame? {
-        // TODO: implement with CFFmpegBridge
-        nil
-    }
-
-    public func flush() {
-        // TODO: implement with CFFmpegBridge
-    }
+    public func decodeVideo(_ data: Data, pts: Int64?) throws -> [VideoFrame] { [] }
+    public func decodeAudio(_ data: Data, pts: Int64?) throws -> [AudioFrame] { [] }
+    public func finish() throws -> (video: [VideoFrame], audio: [AudioFrame]) { ([], []) }
+    public func flush() {}
 }

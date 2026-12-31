@@ -4,6 +4,8 @@
 #
 # Cross-compiles libdvdread, libdvdnav (via Meson), and FFmpeg for tvOS
 # (appletvos arm64) and tvOS Simulator (appletvsimulator arm64).
+# FFmpeg is also built for macOS arm64 so package tests can decode real discs.
+# FFmpeg must stay LGPL for the App Store: never add --enable-gpl or --enable-nonfree.
 #
 # Outputs static libraries to ThirdParty/lib/{appletvos,appletvsimulator}/
 # and headers to ThirdParty/include/.
@@ -23,6 +25,21 @@ OUTPUT_LIB="${PROJECT_ROOT}/ThirdParty/lib"
 OUTPUT_INCLUDE="${PROJECT_ROOT}/ThirdParty/include"
 
 TVOS_MIN_VERSION="18.0"
+MACOS_MIN_VERSION="14.0"
+
+# Components to include. Changing this list triggers an FFmpeg rebuild.
+FFMPEG_COMPONENTS=(
+    --enable-decoder=mpeg2video
+    --enable-decoder=ac3
+    --enable-decoder=dca
+    --enable-decoder=dvdsub
+    --enable-parser=mpegvideo
+    --enable-parser=ac3
+    --enable-demuxer=mpegps
+    --enable-protocol=file
+    --enable-swresample
+    --enable-swscale
+)
 
 mkdir -p "${BUILD_DIR}" "${OUTPUT_INCLUDE}"
 
@@ -166,7 +183,8 @@ build_ffmpeg() {
             break
         fi
     done
-    if [ "${all_present}" = true ]; then
+    local stamp="${OUTPUT_LIB}/${platform}/.ffmpeg-components"
+    if [ "${all_present}" = true ] && [ "$(cat "${stamp}" 2>/dev/null)" = "${FFMPEG_COMPONENTS[*]}" ]; then
         echo "    [ffmpeg/${platform}] Already built, skipping."
         return
     fi
@@ -183,6 +201,8 @@ build_ffmpeg() {
     local min_flag
     if [ "${platform}" = "appletvos" ]; then
         min_flag="-mtvos-version-min=${TVOS_MIN_VERSION}"
+    elif [ "${platform}" = "macosx" ]; then
+        min_flag="-mmacosx-version-min=${MACOS_MIN_VERSION}"
     else
         min_flag="-mtvos-simulator-version-min=${TVOS_MIN_VERSION}"
     fi
@@ -190,6 +210,7 @@ build_ffmpeg() {
     local extra_cflags="-arch arm64 -isysroot ${sysroot} ${min_flag}"
     local extra_ldflags="-arch arm64 -isysroot ${sysroot} ${min_flag}"
 
+    rm -rf "${builddir}"
     mkdir -p "${builddir}"
     pushd "${builddir}" > /dev/null
 
@@ -207,14 +228,7 @@ build_ffmpeg() {
         --disable-debug \
         --disable-network \
         --disable-everything \
-        --enable-decoder=mpeg2video \
-        --enable-decoder=ac3 \
-        --enable-decoder=dca \
-        --enable-decoder=dvdsub \
-        --enable-demuxer=mpeg2ps \
-        --enable-protocol=file \
-        --enable-swresample \
-        --enable-swscale \
+        "${FFMPEG_COMPONENTS[@]}" \
         --enable-static \
         --disable-shared \
         --disable-avdevice \
@@ -222,7 +236,7 @@ build_ffmpeg() {
         --disable-avfilter \
         --enable-pic
 
-    make -j"$(sysctl -n hw.ncpu)"
+    make -j"${FFMPEG_JOBS}"
     make install
 
     popd > /dev/null
@@ -231,6 +245,7 @@ build_ffmpeg() {
     for lib in avformat avcodec avutil swresample swscale; do
         cp "${prefix}/lib/lib${lib}.a" "${OUTPUT_LIB}/${platform}/"
     done
+    echo "${FFMPEG_COMPONENTS[*]}" > "${stamp}"
 }
 
 # ---------------------------------------------------------------------------
@@ -264,8 +279,24 @@ for platform_sdk in "appletvos appletvos" "appletvsimulator appletvsimulator"; d
     echo "--- Platform: ${platform} ---"
     build_libdvdread "${platform}" "${sdk}"
     build_libdvdnav  "${platform}" "${sdk}"
-    build_ffmpeg     "${platform}" "${sdk}"
 done
+
+# FFmpeg builds are independent, so run them together and share the cores.
+echo ""
+echo "--- FFmpeg ---"
+FFMPEG_JOBS=$(( $(sysctl -n hw.ncpu) / 3 ))
+[ "${FFMPEG_JOBS}" -ge 1 ] || FFMPEG_JOBS=1
+pids=()
+for platform in appletvos appletvsimulator macosx; do
+    build_ffmpeg "${platform}" "${platform}" > "${BUILD_DIR}/ffmpeg-${platform}.log" 2>&1 &
+    pids+=("$!")
+done
+failed=0
+for pid in "${pids[@]}"; do wait "${pid}" || failed=1; done
+if [ "${failed}" -ne 0 ]; then
+    echo "FFmpeg build failed. See ${BUILD_DIR}/ffmpeg-*.log"
+    exit 1
+fi
 
 copy_headers
 

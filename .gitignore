@@ -8,3 +8,10 @@ ThirdParty/include/
 
 # Generated DVD test disc output (regenerable via sample-generator/generate_all.sh)
 sample-generator/output/
+
+# Build output and local settings
+.build/
+/build/
+Packages/*/build/
+xcuserdata/
+.serena/

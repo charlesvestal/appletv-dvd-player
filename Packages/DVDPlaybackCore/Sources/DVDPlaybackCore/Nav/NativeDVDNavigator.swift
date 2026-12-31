@@ -5,207 +5,149 @@ import os
 private let log = Logger(subsystem: "com.dvdplayer", category: "NativeDVDNavigator")
 
 /// Pure-Swift DVD navigator that replaces libdvdnav.
-/// Uses DVDKit's virtual machine, VOB reader, and PCI parser.
+/// Uses DVDKit's virtual machine and VOB reader.
 public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sendable {
     private let provider: DVDFileProvider
     private let discInfo: DVDDiscInfo
     private let vm: DVDVirtualMachine
     private let vobReader: VOBReader
-    private var lastBlock: Data
-    private var currentPCI: PCIButtonInfo?
+    private var lastBlock = Data(count: 2048)
+    /// Playback and remote control run on different tasks, so guard the virtual machine.
+    private let lock = NSLock()
 
-    /// Tracks the current file map state to avoid redundant reloads.
-    private enum FileMapState: Equatable {
+    /// The VOB set that is loaded.
+    private enum VOBSet: Equatable {
         case none
-        case vmgmMenu                  // VIDEO_TS.VOB
-        case vtsMenu(vtsNumber: Int)   // VTS_xx_0.VOB
-        case vtsTitle(vtsNumber: Int)  // VTS_xx_1.VOB, VTS_xx_2.VOB, ...
+        case discMenu                // VIDEO_TS.VOB
+        case vtsMenu(vtsNumber: Int) // VTS_xx_0.VOB
+        case title(vtsNumber: Int)   // VTS_xx_1.VOB, VTS_xx_2.VOB, ...
     }
-    private var fileMapState: FileMapState = .none
+    private var loadedSet: VOBSet = .none
 
     public init(provider: DVDFileProvider) async throws {
         self.provider = provider
-        log.info("Loading disc info...")
         self.discInfo = try await DVDDiscLoader.load(provider: provider)
-        log.info("Disc loaded: \(self.discInfo.vmg.titleSearchPointers.count) titles, \(self.discInfo.vtsList.count) VTS")
+        log.info("Disc loaded: \(self.discInfo.vmg.titleSearchPointers.count) titles, \(self.discInfo.vtsList.count) title sets")
         self.vm = DVDVirtualMachine(discInfo: discInfo)
         self.vobReader = VOBReader(provider: provider)
-        self.lastBlock = Data(count: 2048)
         vm.start()
-        log.info("VM started, domain=\(String(describing: self.vm.domain)), pgcState=\(String(describing: self.vm.pgcState))")
     }
 
     // MARK: - PlaybackNavigatorProtocol
 
-    private var eventCount = 0
-
     public func nextEvent() async throws -> DVDNavigationEvent {
-        while true {
-            let result = vm.nextAction()
-            eventCount += 1
-
-            if eventCount <= 50 {
-                log.debug("VM step #\(self.eventCount): \(String(describing: result)), domain=\(String(describing: self.vm.domain)), pgcState=\(String(describing: self.vm.pgcState)), cell=\(self.vm.currentCellIndex), sector=\(self.vm.currentSector)")
+        let (action, set) = lock.withLock { (vm.nextAction(), currentSet) }
+        switch action {
+        case .readSector(let sector, let isVOBUStart):
+            try await load(set)
+            lastBlock = try await vobReader.readSector(sector)
+            guard isVOBUStart else { return .block }
+            let nav = NavPack(lastBlock)
+            lock.withLock {
+                // A button press during the read may have moved playback elsewhere.
+                if vm.currentVOBUStart == sector, currentSet == set { vm.didRead(nav) }
             }
-
-            switch result {
-            case .readSector(let vtsNum, let sector):
-                do {
-                    try await ensureFileMap(vtsNumber: vtsNum)
-                } catch {
-                    log.error("ensureFileMap failed: \(error)")
-                    throw error
-                }
-                do {
-                    lastBlock = try await vobReader.readSector(sector)
-                } catch {
-                    log.error("readSector(\(sector)) failed: \(error)")
-                    throw error
-                }
-                if PCIParser.isNavPack(lastBlock) {
-                    currentPCI = PCIParser.parseButtons(from: lastBlock)
-                    if let pci = currentPCI {
-                        log.debug("NAV pack: \(pci.buttonCount) buttons, forcedSelect=\(pci.forcedSelectButton), forcedActivate=\(pci.forcedActivateButton)")
-                        // Forced select: auto-highlight a specific button
-                        if pci.forcedSelectButton > 0,
-                           pci.forcedSelectButton <= pci.buttonCount {
-                            vm.registers.setSPRM(8, value: UInt16(pci.forcedSelectButton))
-                        }
-                        // Forced activate: auto-press a button immediately
-                        if pci.forcedActivateButton > 0,
-                           pci.forcedActivateButton <= pci.buttons.count {
-                            let cmd = pci.buttons[pci.forcedActivateButton - 1].command
-                            vm.handleButtonActivation(command: cmd)
-                            continue // Re-enter loop — activation may have changed VM state
-                        }
-                    }
-                    return .navPacket
-                }
-                return .block
-
-            case .stillFrame(let seconds):
-                log.info("Still frame: \(seconds)s")
-                return .stillFrame(seconds: Int(seconds))
-
-            case .stop:
-                log.info("VM returned .stop after \(self.eventCount) steps, domain=\(String(describing: self.vm.domain))")
-                return .stop
-
-            case .vtsChange:
-                log.info("VTS change, domain=\(String(describing: self.vm.domain))")
-                await vobReader.invalidateBuffer()
-                fileMapState = .none  // Force file map reload on next read
-                return .vtsChange
-
-            case .cellChange:
-                log.info("Cell change: cell=\(self.vm.currentCellIndex)")
-                return .cellChange
-
-            case .streamChange:
-                return .audioStreamChange
-
-            case .continueExecution:
-                continue
-            }
+            return nav == nil ? .block : .navPacket
+        case .stillFrame(let seconds):
+            return .stillFrame(seconds: Int(seconds))
+        case .cellChange:
+            return .cellChange
+        case .vtsChange:
+            return .vtsChange
+        case .stop:
+            return .stop
         }
     }
 
     public func send(_ command: DVDRemoteCommand) async throws {
-        switch command {
-        case .up:
-            vm.handleNavigation(.up, pciButtons: currentPCI?.buttons)
-        case .down:
-            vm.handleNavigation(.down, pciButtons: currentPCI?.buttons)
-        case .left:
-            vm.handleNavigation(.left, pciButtons: currentPCI?.buttons)
-        case .right:
-            vm.handleNavigation(.right, pciButtons: currentPCI?.buttons)
-        case .select:
-            guard let pci = currentPCI, !pci.buttons.isEmpty else { return }
-            let btnIdx = max(0, Int(vm.registers.getSPRM(8)) - 1)
-            guard btnIdx < pci.buttons.count else { return }
-            let cmd = pci.buttons[btnIdx].command
-            vm.handleButtonActivation(command: cmd)
-        case .menu:
-            vm.callMenu()
+        lock.withLock {
+            switch command {
+            case .up: vm.moveHighlight(.up)
+            case .down: vm.moveHighlight(.down)
+            case .left: vm.moveHighlight(.left)
+            case .right: vm.moveHighlight(.right)
+            case .select: vm.activateButton()
+            case .menu: if !vm.callMenu() { vm.resume() }
+            }
         }
     }
 
     public func setAngle(_ angle: Int) async throws {
-        let total = try await getAngleInfo().total
-        let clamped = max(1, min(angle, total))
-        vm.registers.setSPRM(3, value: UInt16(clamped))
+        lock.withLock { vm.registers.angle = max(1, min(angle, angleTotal)) }
     }
 
     public func getAngleInfo() async throws -> (current: Int, total: Int) {
-        let current = Int(vm.registers.getSPRM(3))
-        let titleNum = Int(vm.registers.getSPRM(4))
-        let total: Int
-        if titleNum >= 1, titleNum <= discInfo.vmg.titleSearchPointers.count {
-            total = Int(discInfo.vmg.titleSearchPointers[titleNum - 1].numberOfAngles)
-        } else {
-            total = 1
+        lock.withLock { (max(1, vm.registers.angle), angleTotal) }
+    }
+
+    private var angleTotal: Int {
+        let titles = discInfo.vmg.titleSearchPointers
+        let title = Int(vm.registers.getSPRM(4)) - 1
+        return titles.indices.contains(title) ? max(1, Int(titles[title].numberOfAngles)) : 1
+    }
+
+    public func lastBlockData() -> Data { lastBlock }
+
+    public func stillSkip() async throws { lock.withLock { vm.skipStill() } }
+
+    public func waitSkip() async throws {}
+
+    public var isInMenu: Bool { lock.withLock { vm.isInMenu } }
+
+    // MARK: - Menus and streams
+
+    public var domain: DVDVirtualMachine.Domain { lock.withLock { vm.domain } }
+
+    /// Buttons on screen now, and the highlighted one starting at 1.
+    public var menuState: (highlights: ButtonHighlights, selected: Int)? {
+        lock.withLock { vm.highlights.map { ($0, vm.registers.highlightedButton) } }
+    }
+
+    /// Physical number of the audio stream to play.
+    public var audioStreamNumber: Int? { lock.withLock { vm.audioStreamNumber } }
+
+    /// Substream ID of the audio track to play, or nil if there is none.
+    public var audioStreamID: UInt8? {
+        lock.withLock {
+            guard let number = vm.audioStreamNumber else { return nil }
+            let vts = vm.currentVTSIndex.map { discInfo.vtsList[$0] }
+            let attributes: [AudioAttributes]
+            switch vm.domain {
+            case .title: attributes = vts?.audioAttributes ?? []
+            case .vtsm: attributes = vts?.menuAudioAttributes ?? []
+            case .vmgm, .firstPlay: attributes = discInfo.vmg.menuAudioAttributes
+            }
+            let coding = attributes.indices.contains(number) ? attributes[number].codingMode : .ac3
+            switch coding {
+            case .ac3: return 0x80 + UInt8(number)
+            case .dts: return 0x88 + UInt8(number)
+            case .lpcm: return 0xA0 + UInt8(number)
+            case .mpeg1, .mpeg2ext: return 0xC0 + UInt8(number)
+            }
         }
-        return (max(1, current), max(1, total))
     }
 
-    public func lastBlockData() -> Data {
-        lastBlock
-    }
+    // MARK: - VOB files
 
-    public func stillSkip() async throws {
-        vm.skipStill()
-    }
-
-    public func waitSkip() async throws {
-        vm.skipStill()
-    }
-
-    public var isInMenu: Bool {
-        vm.domain == .vmgm || vm.domain == .vtsm
-    }
-
-    // MARK: - File Map Management
-
-    /// Load the correct VOB file map based on current VM domain and VTS number.
-    private func ensureFileMap(vtsNumber: Int?) async throws {
-        let needed = neededFileMapState(vtsNumber: vtsNumber)
-        guard needed != fileMapState else { return }
-
-        let map: VOBFileMap
-        switch needed {
-        case .vmgmMenu:
-            map = try await VOBFileMap.forMenuVOBs(provider: provider)
-        case .vtsMenu(let vts):
-            map = try await VOBFileMap.forVTSMenuVOBs(vtsNumber: vts, provider: provider)
-        case .vtsTitle(let vts):
-            map = try await VOBFileMap.forTitleVOBs(vtsNumber: vts, provider: provider)
-        case .none:
-            return
-        }
-
-        await vobReader.setFileMap(map)
-        fileMapState = needed
-    }
-
-    /// Determine which VOB file set we need based on VM domain.
-    private func neededFileMapState(vtsNumber: Int?) -> FileMapState {
+    private var currentSet: VOBSet {
+        let number = (vm.currentVTSIndex ?? 0) + 1
         switch vm.domain {
-        case .firstPlay, .vmgm:
-            // VMG menus use VIDEO_TS.VOB
-            return .vmgmMenu
-        case .vtsm:
-            // VTS menus use VTS_xx_0.VOB
-            if let vts = vtsNumber {
-                return .vtsMenu(vtsNumber: vts)
-            }
-            return .vmgmMenu // fallback
-        case .title:
-            // Title playback uses VTS_xx_1.VOB, VTS_xx_2.VOB, ...
-            if let vts = vtsNumber {
-                return .vtsTitle(vtsNumber: vts)
-            }
-            return .none
+        case .firstPlay, .vmgm: return .discMenu
+        case .vtsm: return .vtsMenu(vtsNumber: number)
+        case .title: return .title(vtsNumber: number)
         }
+    }
+
+    private func load(_ set: VOBSet) async throws {
+        guard set != loadedSet else { return }
+        let map: VOBFileMap
+        switch set {
+        case .none: return
+        case .discMenu: map = try await VOBFileMap.forMenuVOBs(provider: provider)
+        case .vtsMenu(let vts): map = try await VOBFileMap.forVTSMenuVOBs(vtsNumber: vts, provider: provider)
+        case .title(let vts): map = try await VOBFileMap.forTitleVOBs(vtsNumber: vts, provider: provider)
+        }
+        await vobReader.setFileMap(map)
+        loadedSet = set
     }
 }

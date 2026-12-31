@@ -9,13 +9,15 @@ struct PESDemuxer {
     struct DemuxResult {
         var videoData: Data?
         var audioData: Data?
-        var videoPTS: Int64 = 0
-        var audioPTS: Int64 = 0
+        /// Nil when no PES header in the sector carried a timestamp.
+        var videoPTS: Int64?
+        var audioPTS: Int64?
     }
 
     /// Demux a single 2048-byte VOB sector.
     /// Returns extracted video ES payload and/or audio ES payload.
-    static func demux(sector: Data) -> DemuxResult {
+    /// Only the audio track with substream ID `audioStreamID` is returned (AC3 is 0x80-0x87).
+    static func demux(sector: Data, audioStreamID: UInt8 = 0x80) -> DemuxResult {
         var result = DemuxResult()
         let count = sector.count
         guard count >= 14 else { return result }
@@ -61,16 +63,17 @@ struct PESDemuxer {
                 let (payload, pts) = extractPESPayload(
                     from: sector, pesDataStart: pesStart, pesDataEnd: pesEnd)
                 if let payload, !payload.isEmpty {
-                    result.videoData = payload
-                    if let pts { result.videoPTS = pts }
+                    result.videoData = (result.videoData ?? Data()) + payload
+                    if result.videoPTS == nil { result.videoPTS = pts }
                 }
             } else if streamID == 0xBD {
                 // ── Private stream 1 (AC3 / DTS audio) ──
                 let (payload, pts) = extractPrivateStream1(
-                    from: sector, pesDataStart: pesStart, pesDataEnd: pesEnd)
+                    from: sector, pesDataStart: pesStart, pesDataEnd: pesEnd,
+                    audioStreamID: audioStreamID)
                 if let payload, !payload.isEmpty {
-                    result.audioData = payload
-                    if let pts { result.audioPTS = pts }
+                    result.audioData = (result.audioData ?? Data()) + payload
+                    if result.audioPTS == nil { result.audioPTS = pts }
                 }
             }
             // 0xBB (system header), 0xBE (padding), 0xBF (private stream 2 / NAV)
@@ -125,7 +128,8 @@ struct PESDemuxer {
     private static func extractPrivateStream1(
         from data: Data,
         pesDataStart: Int,
-        pesDataEnd: Int
+        pesDataEnd: Int,
+        audioStreamID: UInt8
     ) -> (Data?, Int64?) {
         let base = data.startIndex
         guard pesDataStart + 3 <= pesDataEnd else { return (nil, nil) }
@@ -146,7 +150,7 @@ struct PESDemuxer {
 
         let subStreamID = data[base + payloadStart]
 
-        if subStreamID >= 0x80, subStreamID <= 0x8F {
+        if subStreamID == audioStreamID, subStreamID >= 0x80, subStreamID <= 0x8F {
             // AC3 (0x80-0x87) or DTS (0x88-0x8F)
             // Skip: subStreamID (1) + frame-headers count (1) +
             //        first-access-unit pointer (2) = 4 bytes

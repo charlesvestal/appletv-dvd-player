@@ -8,7 +8,7 @@ let thirdPartyRoot = packageDir + "/../../ThirdParty"
 
 let package = Package(
     name: "DVDBridges",
-    platforms: [.tvOS(.v18)],
+    platforms: [.tvOS(.v18), .macOS(.v14)],
     products: [
         .library(name: "CDVDNavBridge", targets: ["CDVDNavBridge"]),
         .library(name: "CFFmpegBridge", targets: ["CFFmpegBridge"]),
@@ -34,6 +34,10 @@ let package = Package(
                 .unsafeFlags(["-I\(thirdPartyRoot)/include"]),
             ],
             linkerSettings: [
+                .unsafeFlags(["-L\(thirdPartyRoot)/lib/macosx"], .when(platforms: [.macOS])),
+                .linkedLibrary("z"),
+                .linkedLibrary("bz2"),
+                .linkedLibrary("iconv"),
                 .linkedLibrary("avformat"),
                 .linkedLibrary("avcodec"),
                 .linkedLibrary("avutil"),

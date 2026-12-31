@@ -38,8 +38,9 @@ final class MockNavigator: DVDNavigatorProtocol, @unchecked Sendable {
 }
 
 final class MockTestDecoder: DVDDecoderProtocol, @unchecked Sendable {
-    func decodeVideoPacket(_ data: Data, pts: Int64) throws -> VideoFrame? { nil }
-    func decodeAudioPacket(_ data: Data, pts: Int64) throws -> AudioFrame? { nil }
+    func decodeVideo(_ data: Data, pts: Int64?) throws -> [VideoFrame] { [] }
+    func decodeAudio(_ data: Data, pts: Int64?) throws -> [AudioFrame] { [] }
+    func finish() throws -> (video: [VideoFrame], audio: [AudioFrame]) { ([], []) }
     func flush() {}
 }
 

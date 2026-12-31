@@ -28,4 +28,6 @@ public protocol PlaybackNavigatorProtocol: DVDNavigatorProtocol {
     func stillSkip() async throws
     func waitSkip() async throws
     var isInMenu: Bool { get }
+    /// Substream ID of the audio track to play, or nil for none.
+    var audioStreamID: UInt8? { get }
 }

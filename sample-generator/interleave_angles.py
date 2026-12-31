@@ -35,14 +35,23 @@ DSI_VOBU_3RDREF = 0x14  # 4 bytes
 DSI_VOBU_VOB_IDN = 0x18 # 2 bytes
 DSI_VOBU_C_IDN  = 0x1B  # 1 byte (cell ID)
 DSI_C_ELTM      = 0x1C  # 4 bytes (cell elapsed time)
-DSI_SML_PBI     = 0x20  # 2 bytes
-DSI_SML_AGLI    = 0x22  # 54 bytes (9 entries x 6 bytes)
-DSI_VOBU_SRI    = 0x58  # VOBU search info (fwd/bwd pointers)
+DSI_SML_PBI     = 0x20  # Seamless playback info (148 bytes)
+DSI_SML_AGLI    = 0xB4  # Seamless angle info, 9 entries x 6 bytes
+DSI_VOBU_SRI    = 0xEA  # VOBU search info (fwd/bwd pointers)
+
+# SML_PBI offsets (from DSI_SML_PBI)
+PBI_CATEGORY    = 0x00  # 2 bytes
+PBI_ILVU_EA     = 0x02  # 4 bytes, last sector of this ILVU
+PBI_NEXT_ILVU   = 0x06  # 4 bytes, start of the next ILVU of the same angle
+PBI_NEXT_SIZE   = 0x0A  # 2 bytes
+CAT_ILVU        = 0x4000
+CAT_UNIT_START  = 0x2000
+CAT_UNIT_END    = 0x1000
 
 # VOBU_SRI offsets (from DSI_VOBU_SRI)
-SRI_NEXT_VOBU   = 0x00  # 4 bytes
+SRI_NEXT_VIDEO  = 0x00  # 4 bytes
 SRI_FWDA        = 0x04  # 19 x 4 bytes
-SRI_NEXT_VIDEO  = 0x50  # 4 bytes
+SRI_NEXT_VOBU   = 0x50  # 4 bytes
 SRI_PREV_VOBU   = 0x54  # 4 bytes
 SRI_BWDA        = 0x58  # 19 x 4 bytes
 SRI_PREV_VIDEO  = 0xA4  # 4 bytes
@@ -55,7 +64,12 @@ PCI_VOBU_E_PTM  = 0x0C  # 4 bytes
 
 # Special VOBU_SRI values
 SRI_NONE = 0x3FFFFFFF
-SRI_BACK_BIT = 0x80000000
+SRI_VALID = 0x80000000   # set on next/prev pointers that are present
+AGLI_NONE = 0x7FFFFFFF   # no further ILVU for this angle
+AGLI_BACK_BIT = 0x80000000
+
+# VOBUs in each interleaved unit
+VOBUS_PER_ILVU = 2
 
 
 def read_file(path):
@@ -170,96 +184,77 @@ def interleave_vobus(vob_data, vobu_list, num_angles):
         print(f"  Warning: unequal VOBU counts per angle: {counts}")
         print(f"  Truncating to {min_count} VOBUs per angle")
 
-    # Interleave: for each time slot, emit angle1 then angle2 then angle3
+    # Emit ILVU 0 of every angle, then ILVU 1 of every angle, and so on.
     output = bytearray()
-    # Track where each angle's VOBUs end up
     angle_vobu_map = [[] for _ in range(num_angles)]
-
-    for vobu_idx in range(min_count):
-        block_start_sector = len(output) // SECTOR_SIZE
-        block_vobus = []
-
+    for first in range(0, min_count, VOBUS_PER_ILVU):
         for angle_idx, cid in enumerate(cell_ids):
-            vobu = by_cell[cid][vobu_idx]
-            vobu_data = extract_vobu(vob_data, vobu)
-            new_sector = len(output) // SECTOR_SIZE
+            for vobu_idx in range(first, min(first + VOBUS_PER_ILVU, min_count)):
+                vobu = by_cell[cid][vobu_idx]
+                angle_vobu_map[angle_idx].append({
+                    'new_sector': len(output) // SECTOR_SIZE,
+                    'num_sectors': vobu['num_sectors'],
+                })
+                output.extend(extract_vobu(vob_data, vobu))
 
-            angle_vobu_map[angle_idx].append({
-                'new_sector': new_sector,
-                'num_sectors': vobu['num_sectors'],
-                'data_offset': len(output),
-                'orig_cell_id': vobu['cell_id'],
-            })
+    def ilvu(angle_idx, number):
+        """Return (start sector, sector count) of an ILVU, or None past the end."""
+        vobus = angle_vobu_map[angle_idx][number * VOBUS_PER_ILVU:(number + 1) * VOBUS_PER_ILVU]
+        if not vobus:
+            return None
+        return vobus[0]['new_sector'], sum(v['num_sectors'] for v in vobus)
 
-            block_vobus.append({
-                'angle_idx': angle_idx,
-                'sector': new_sector,
-                'num_sectors': vobu['num_sectors'],
-            })
-
-            output.extend(vobu_data)
-
-        # Now patch nav packs for this interleave block
-        for bv in block_vobus:
-            nav_off = bv['sector'] * SECTOR_SIZE
-            vobu_end = bv['num_sectors'] - 1  # relative to VOBU start
-
-            # Patch PCI nv_pck_lbn
-            write_u32(output, nav_off + PCI_DATA_OFF + PCI_NV_PCK_LBN, bv['sector'])
-
-            # Patch DSI nv_pck_lbn
-            write_u32(output, nav_off + DSI_DATA_OFF + DSI_NV_PCK_LBN, bv['sector'])
-
-            # Patch DSI vobu_ea
-            write_u32(output, nav_off + DSI_DATA_OFF + DSI_VOBU_EA, vobu_end)
-
-            # Patch DSI vobu_vob_idn (all angles are VOB ID 1)
-            write_u16(output, nav_off + DSI_DATA_OFF + DSI_VOBU_VOB_IDN, 1)
-
-            # Patch SML_AGLI for angle 1's VOBUs (spec says only angle 1 needs it)
-            # But we'll populate it for all angles for maximum compatibility
-            agli_base = nav_off + DSI_DATA_OFF + DSI_SML_AGLI
-            for ai in range(9):
-                entry_off = agli_base + ai * 6
-                if ai < num_angles:
-                    # Offset from current VOBU to angle ai's VOBU in this block
-                    target = block_vobus[ai]
-                    offset_sectors = target['sector'] - bv['sector']
-                    write_u32(output, entry_off, offset_sectors & 0xFFFFFFFF)
-                    write_u16(output, entry_off + 4, target['num_sectors'])
-                else:
-                    write_u32(output, entry_off, 0)
-                    write_u16(output, entry_off + 4, 0)
-
-    # Second pass: patch VOBU_SRI forward/backward pointers for each angle
+    # Patch the NAV pack of every VOBU for its new position.
     for angle_idx in range(num_angles):
         vobus = angle_vobu_map[angle_idx]
         for i, v in enumerate(vobus):
-            nav_off = v['new_sector'] * SECTOR_SIZE
-            sri_base = nav_off + DSI_DATA_OFF + DSI_VOBU_SRI
+            here = v['new_sector']
+            nav = here * SECTOR_SIZE
+            dsi = nav + DSI_DATA_OFF
+            unit = i // VOBUS_PER_ILVU
+            unit_start, unit_size = ilvu(angle_idx, unit)
 
-            # Next VOBU of same angle
-            if i + 1 < len(vobus):
-                next_off = vobus[i + 1]['new_sector'] - v['new_sector']
-                write_u32(output, sri_base + SRI_NEXT_VOBU, next_off)
-                write_u32(output, sri_base + SRI_NEXT_VIDEO, next_off)
-            else:
-                write_u32(output, sri_base + SRI_NEXT_VOBU, SRI_NONE)
-                write_u32(output, sri_base + SRI_NEXT_VIDEO, SRI_NONE)
+            write_u32(output, nav + PCI_DATA_OFF + PCI_NV_PCK_LBN, here)
+            write_u32(output, dsi + DSI_NV_PCK_LBN, here)
+            write_u32(output, dsi + DSI_VOBU_EA, v['num_sectors'] - 1)
 
-            # Previous VOBU of same angle
-            if i > 0:
-                prev_off = v['new_sector'] - vobus[i - 1]['new_sector']
-                write_u32(output, sri_base + SRI_PREV_VOBU, SRI_BACK_BIT | prev_off)
-                write_u32(output, sri_base + SRI_PREV_VIDEO, SRI_BACK_BIT | prev_off)
-            else:
-                write_u32(output, sri_base + SRI_PREV_VOBU, SRI_NONE)
-                write_u32(output, sri_base + SRI_PREV_VIDEO, SRI_NONE)
+            category = CAT_ILVU
+            if i % VOBUS_PER_ILVU == 0:
+                category |= CAT_UNIT_START
+            if i % VOBUS_PER_ILVU == VOBUS_PER_ILVU - 1 or i == len(vobus) - 1:
+                category |= CAT_UNIT_END
+            pbi = dsi + DSI_SML_PBI
+            following = ilvu(angle_idx, unit + 1)
+            write_u16(output, pbi + PBI_CATEGORY, category)
+            write_u32(output, pbi + PBI_ILVU_EA, unit_start + unit_size - 1 - here)
+            write_u32(output, pbi + PBI_NEXT_ILVU, following[0] - here if following else 0xFFFFFFFF)
+            write_u16(output, pbi + PBI_NEXT_SIZE, following[1] if following else 0xFFFF)
 
-            # Zero out forward/backward search arrays (not essential for basic playback)
+            # Where each angle continues after this ILVU.
+            for ai in range(9):
+                entry = dsi + DSI_SML_AGLI + ai * 6
+                address, size = 0, 0
+                if ai < num_angles:
+                    target = ilvu(ai, unit + 1)
+                    if target is None:
+                        address = AGLI_NONE
+                    else:
+                        distance = target[0] - here
+                        address = distance if distance >= 0 else AGLI_BACK_BIT | -distance
+                        size = target[1]
+                write_u32(output, entry, address)
+                write_u16(output, entry + 4, size)
+
+            sri = dsi + DSI_VOBU_SRI
+            forward = SRI_VALID | (vobus[i + 1]['new_sector'] - here) if i + 1 < len(vobus) else SRI_NONE
+            backward = SRI_VALID | (here - vobus[i - 1]['new_sector']) if i > 0 else SRI_NONE
+            write_u32(output, sri + SRI_NEXT_VOBU, forward)
+            write_u32(output, sri + SRI_NEXT_VIDEO, forward)
+            write_u32(output, sri + SRI_PREV_VOBU, backward)
+            write_u32(output, sri + SRI_PREV_VIDEO, backward)
             for j in range(19):
-                write_u32(output, sri_base + SRI_FWDA + j * 4, SRI_NONE)
-                write_u32(output, sri_base + SRI_BWDA + j * 4, SRI_NONE)
+                write_u32(output, sri + SRI_FWDA + j * 4, SRI_NONE)
+                write_u32(output, sri + SRI_BWDA + j * 4, SRI_NONE)
 
     return output, angle_vobu_map
 
@@ -299,16 +294,6 @@ def patch_ifo(ifo_data, angle_vobu_map, num_angles):
 
     # Get cell playback table offset
     cb_off = pgc_off + read_u16(ifo_data, pgc_off + 0xE8)
-    cp_off = pgc_off + read_u16(ifo_data, pgc_off + 0xEA)
-
-    # Total sector range of the interleaved VOB
-    all_sectors = []
-    for angle_idx in range(num_angles):
-        for v in angle_vobu_map[angle_idx]:
-            all_sectors.append(v['new_sector'])
-            all_sectors.append(v['new_sector'] + v['num_sectors'] - 1)
-    first_sector = min(all_sectors)
-    last_sector = max(all_sectors)
 
     # Patch cell playback entries (24 bytes each)
     for cell_idx in range(num_angles):
@@ -338,26 +323,13 @@ def patch_ifo(ifo_data, angle_vobu_map, num_angles):
 
         # Bytes 4-7: playback_time (keep original from dvdauthor)
 
-        # Bytes 8-11: first_sector (all angles span the full interleaved block)
+        vobus = angle_vobu_map[cell_idx]
+        first_sector = vobus[0]['new_sector']
+        last_sector = vobus[-1]['new_sector'] + vobus[-1]['num_sectors'] - 1
+        first_ilvu_end = first_sector + sum(v['num_sectors'] for v in vobus[:VOBUS_PER_ILVU]) - 1
         write_u32(ifo_data, entry_off + 8, first_sector)
-
-        # Bytes 12-15: first_ILVU_end_sector
-        # End sector of the first ILVU for this angle
-        if angle_vobu_map[cell_idx]:
-            first_vobu = angle_vobu_map[cell_idx][0]
-            ilvu_end = first_vobu['new_sector'] + first_vobu['num_sectors'] - 1
-            write_u32(ifo_data, entry_off + 12, ilvu_end)
-        else:
-            write_u32(ifo_data, entry_off + 12, first_sector)
-
-        # Bytes 16-19: last_VOBU_start_sector
-        if angle_vobu_map[cell_idx]:
-            last_vobu = angle_vobu_map[cell_idx][-1]
-            write_u32(ifo_data, entry_off + 16, last_vobu['new_sector'])
-        else:
-            write_u32(ifo_data, entry_off + 16, first_sector)
-
-        # Bytes 20-23: last_sector
+        write_u32(ifo_data, entry_off + 12, first_ilvu_end)
+        write_u32(ifo_data, entry_off + 16, vobus[-1]['new_sector'])
         write_u32(ifo_data, entry_off + 20, last_sector)
 
         angle_name = ["first", "middle", "last"][min(cell_idx, 2) if num_angles > 2
@@ -366,14 +338,6 @@ def patch_ifo(ifo_data, angle_vobu_map, num_angles):
             angle_name = ["first", "last"][cell_idx]
         print(f"  Cell {cell_idx+1}: angle block ({['first','middle','last'][block_mode-1]}), "
               f"flags=0x{cell_flags:02X}, sectors {first_sector}-{last_sector}")
-
-    # Patch cell position entries (4 bytes each)
-    # All cells should be VOB ID 1 (single interleaved VOB)
-    for cell_idx in range(num_angles):
-        entry_off = cp_off + cell_idx * 4
-        write_u16(ifo_data, entry_off, 1)        # vob_id_nr = 1
-        write_u8(ifo_data, entry_off + 2, 0)     # reserved
-        write_u8(ifo_data, entry_off + 3, cell_idx + 1)  # cell_id_nr
 
     # Update VTS_C_ADT (Cell Address Table)
     # Located at sector specified in VTS_MAT offset 0xE0
@@ -388,11 +352,9 @@ def patch_ifo(ifo_data, angle_vobu_map, num_angles):
         # Header is 8 bytes (nr_of_vob(2) + reserved(2) + last_byte(4))
         for i in range(min(nr_entries, num_angles)):
             entry_off = c_adt_off + 8 + i * 12
-            write_u16(ifo_data, entry_off, 1)      # vob_idn = 1
-            write_u8(ifo_data, entry_off + 2, i + 1)  # cell_idn
-            write_u8(ifo_data, entry_off + 3, 0)   # padding
-            write_u32(ifo_data, entry_off + 4, first_sector)
-            write_u32(ifo_data, entry_off + 8, last_sector)
+            vobus = angle_vobu_map[i]
+            write_u32(ifo_data, entry_off + 4, vobus[0]['new_sector'])
+            write_u32(ifo_data, entry_off + 8, vobus[-1]['new_sector'] + vobus[-1]['num_sectors'] - 1)
 
     # Update VTS_VOBU_ADMAP (VOBU Address Map)
     # Located at sector specified in VTS_MAT offset 0xE4
