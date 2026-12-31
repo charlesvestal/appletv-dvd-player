@@ -23,6 +23,7 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
         case title(vtsNumber: Int)   // VTS_xx_1.VOB, VTS_xx_2.VOB, ...
     }
     private var loadedSet: VOBSet = .none
+    private var reportedJumpCount = 0
 
     public init(provider: DVDFileProvider) async throws {
         self.provider = provider
@@ -36,7 +37,14 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
     // MARK: - PlaybackNavigatorProtocol
 
     public func nextEvent() async throws -> DVDNavigationEvent {
-        let (action, set) = lock.withLock { (vm.nextAction(), currentSet) }
+        let next: (action: VMStepResult, set: VOBSet)? = lock.withLock {
+            if vm.userJumpCount != reportedJumpCount {
+                reportedJumpCount = vm.userJumpCount
+                return nil
+            }
+            return (vm.nextAction(), currentSet)
+        }
+        guard let (action, set) = next else { return .hopChannel }
         switch action {
         case .readSector(let sector, let isVOBUStart):
             try await load(set)

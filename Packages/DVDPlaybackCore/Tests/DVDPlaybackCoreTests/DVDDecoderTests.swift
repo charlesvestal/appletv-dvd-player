@@ -5,10 +5,9 @@ final class DVDDecoderTests: XCTestCase {
     func testVideoFramePropertiesArePopulated() {
         let frame = VideoFrame(width: 720, height: 480,
                                data: Data(count: 720 * 480 * 3 / 2),
-                               pts: 90000, isNV12: true)
+                               pts: 90000)
         XCTAssertEqual(frame.width, 720)
         XCTAssertEqual(frame.height, 480)
-        XCTAssertTrue(frame.isNV12)
     }
 
     func testAudioFramePropertiesArePopulated() {

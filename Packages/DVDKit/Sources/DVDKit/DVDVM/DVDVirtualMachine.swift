@@ -71,6 +71,8 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     /// so this is where a title resumes after a menu.
     private var previousVOBU: UInt32?
     private var resumePoint: ResumePoint?
+    /// Goes up when a user command moves playback to another place.
+    public private(set) var userJumpCount = 0
     private var reportedVOBSet: (Domain, Int?) = (.firstPlay, nil)
 
     /// Commands to run without reading anything before giving up on a disc.
@@ -339,7 +341,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     /// Run the command of the highlighted button.
     public func activateButton() {
         guard let button = highlightedButton else { return }
-        perform(DVDCommandExecutor.execute(button.command, registers: &registers))
+        if perform(DVDCommandExecutor.execute(button.command, registers: &registers)) { userJumpCount += 1 }
     }
 
     /// Open the root menu of the title set, or the disc menu if there is none.
@@ -350,6 +352,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         let point = makeResumePoint(cell: 0)
         guard openMenu(.vtsMenu(vts: nil, title: nil, id: 3)) || openMenu(.vmgmMenu(id: 2)) else { return false }
         resumePoint = point
+        userJumpCount += 1
         return true
     }
 
@@ -358,14 +361,16 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     public func playTitle(_ number: Int, chapter: Int = 1) -> Bool {
         guard jump(toTitle: number, chapter: chapter) else { return false }
         ignoresPreCommandJumps = true
+        userJumpCount += 1
         return true
     }
 
     /// Return from a menu to the title it was called from.
     @discardableResult
     public func resume() -> Bool {
-        guard isInMenu, let point = resumePoint else { return false }
-        return resume(at: point)
+        guard isInMenu, let point = resumePoint, resume(at: point) else { return false }
+        userJumpCount += 1
+        return true
     }
 
     // MARK: - Actions

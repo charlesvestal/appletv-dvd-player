@@ -1,31 +1,52 @@
+import DVDKit
 import Foundation
 import os
 
 private let log = Logger(subsystem: "com.dvdplayer", category: "PlaybackSession")
 
 public protocol PlaybackSessionDelegate: AnyObject, Sendable {
-    func playbackSession(_ session: PlaybackSession, didDecodeVideoFrame frame: VideoFrame) async
     func playbackSessionDidStop(_ session: PlaybackSession) async
-    func playbackSessionDidEnterMenu(_ session: PlaybackSession) async
 }
 
+/// Reads the disc, decodes it and hands the frames to the output in time.
 public final class PlaybackSession: @unchecked Sendable {
     private let navigator: any DVDNavigatorProtocol
     private let decoder: any DVDDecoderProtocol
-    private let audioOutput: any AudioOutputProtocol
+    private let output: any PlaybackOutput
     public weak var delegate: PlaybackSessionDelegate?
 
-    private let _isRunning = OSAllocatedUnfairLock(initialState: false)
+    /// How far to decode ahead of the picture.
+    private static let lead = PlaybackTimeline.second
+    /// How much to decode before the clock starts.
+    private static let preroll = PlaybackTimeline.second * 2 / 5
+
+    private struct State {
+        var isRunning = false
+        var isPaused = false
+        /// Goes up with every user command, to end a wait early.
+        var commandCount = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    // Used only by the playback loop.
+    private var timeline = PlaybackTimeline()
+    private var clockStarted = false
+    private var startTime: Int64 = 0
+    private var stillStart: Int64?
+    private var audioStreamID: UInt8?
 
     public init(navigator: any DVDNavigatorProtocol, decoder: any DVDDecoderProtocol,
-                audioOutput: any AudioOutputProtocol) {
+                output: any PlaybackOutput) {
         self.navigator = navigator
         self.decoder = decoder
-        self.audioOutput = audioOutput
+        self.output = output
     }
+
+    // MARK: - Control
 
     public func handleRemoteCommand(_ command: DVDRemoteCommand) async throws {
         try await navigator.send(command)
+        state.withLock { $0.commandCount += 1 }
     }
 
     public func switchAngle(to angle: Int) async throws {
@@ -36,156 +57,171 @@ public final class PlaybackSession: @unchecked Sendable {
         try await navigator.getAngleInfo()
     }
 
+    public var isPaused: Bool { state.withLock { $0.isPaused } }
+
+    public func setPaused(_ paused: Bool) {
+        state.withLock { $0.isPaused = paused }
+    }
+
+    public func stop() {
+        state.withLock { $0.isRunning = false }
+    }
+
+    // MARK: - Playback loop
+
     public func start() async throws {
-        _isRunning.withLock { $0 = true }
+        state.withLock { $0.isRunning = true }
+        try output.start()
+        defer {
+            output.stop()
+            decoder.flush()
+        }
 
-        try audioOutput.start()
-
-        while _isRunning.withLock({ $0 }) {
+        while state.withLock({ $0.isRunning }) {
             try Task.checkCancellation()
             let event = try await navigator.nextEvent()
             if case .stillFrame = event {} else { stillStart = nil }
 
             switch event {
+            case .navPacket:
+                try await beginVOBU()
             case .block:
-                try await processBlock()
-
+                try decodeBlock()
             case .stillFrame(let seconds):
-                // The navigator repeats this event until the still ends.
-                if stillStart == nil {
-                    stillStart = .now
-                    try await showBufferedFrames()
-                }
-                // 255 means wait for the user.
-                if seconds != 0xFF, let start = stillStart, start.duration(to: .now) >= .seconds(seconds) {
-                    stillStart = nil
-                    try await skipStill()
-                } else {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-
+                try await still(seconds: seconds)
+            case .hopChannel:
+                jump()
+            case .vtsChange:
+                try drain()
             case .wait:
                 try await skipWait()
-
             case .stop:
-                await delegate?.playbackSessionDidStop(self)
+                try drain()
+                startClock()
+                try await wait(until: timeline.end)
+                guard state.withLock({ $0.isRunning }) else { return }
                 stop()
-
-            case .vtsChange:
-                try await showBufferedFrames()
-                await checkMenuState()
-
-            case .cellChange:
-                await checkMenuState()
-
-            case .nop, .navPacket, .highlight, .spuStreamChange,
-                 .audioStreamChange, .spuClutChange, .hopChannel:
+                await delegate?.playbackSessionDidStop(self)
+            case .nop, .cellChange, .highlight, .spuStreamChange, .audioStreamChange, .spuClutChange:
                 break
             }
         }
-
-        audioOutput.stop()
     }
 
-    public func stop() {
-        _isRunning.withLock { $0 = false }
+    /// The user jumped somewhere. Drop what is queued so the new place appears at once.
+    private func jump() {
         decoder.flush()
+        startTime = output.time
+        output.flush(at: startTime)
+        timeline = PlaybackTimeline(start: startTime)
+        clockStarted = false
+        state.withLock { $0.isPaused = false }
     }
 
-    private var stillStart: ContinuousClock.Instant?
+    private func startClock() {
+        guard !clockStarted else { return }
+        clockStarted = true
+        output.setRunning(true)
+    }
 
-    /// Output the frames the decoder still holds, so the last picture of a menu appears.
-    private func showBufferedFrames() async throws {
+    private func beginVOBU() async throws {
+        guard let nav = lastBlock().flatMap(NavPack.init) else { return }
+        let start = timeline.beginVOBU(start: nav.startPTS, stop: nav.endPTS,
+                                       now: clockStarted ? output.time : nil)
+        if start - startTime >= Self.preroll { startClock() }
+        if clockStarted { try await wait(until: start - Self.lead) }
+    }
+
+    /// Wait for the clock. Ends early on a user command or stop.
+    private func wait(until time: Int64) async throws {
+        let commands = state.withLock { $0.commandCount }
+        while true {
+            let (state, now) = (state.withLock { $0 }, output.time)
+            if output.isRunning == state.isPaused { output.setRunning(!state.isPaused) }
+            guard state.isRunning, state.commandCount == commands, now < time else { return }
+            // Look often enough to react to the remote quickly.
+            try await Task.sleep(for: .milliseconds(min(20, max(1, (time - now) / 90))))
+        }
+    }
+
+    /// The navigator repeats this event until the still ends.
+    private func still(seconds: Int) async throws {
+        if stillStart == nil {
+            try drain()
+            startClock()
+            stillStart = max(timeline.end, output.time)
+        }
+        // 255 means wait for the user.
+        let end = seconds == 0xFF ? Int64.max : stillStart! + Int64(seconds) * PlaybackTimeline.second
+        try await wait(until: min(end, output.time + PlaybackTimeline.second / 50))
+        if output.time >= end {
+            stillStart = nil
+            try await skipStill()
+        }
+    }
+
+    // MARK: - Decoding
+
+    private func decodeBlock() throws {
+        guard let sector = lastBlock() else { return }
+
+        if let navigator = navigator as? any PlaybackNavigatorProtocol {
+            let id = navigator.audioStreamID ?? 0
+            if let old = audioStreamID, old != id {
+                decoder.flushAudio()
+                timeline.resetAudio()
+            }
+            audioStreamID = id
+        }
+        let packet = PESDemuxer.demux(sector: sector, audioStreamID: audioStreamID ?? 0x80)
+        if let data = packet.videoData {
+            show(try decoder.decodeVideo(data, pts: timeline.map(packet.videoPTS)))
+        }
+        if let data = packet.audioData {
+            play(try decoder.decodeAudio(data, pts: timeline.map(packet.audioPTS)))
+        }
+    }
+
+    /// Output the frames the decoder still holds, so the last picture before a still appears.
+    private func drain() throws {
         let frames = try decoder.finish()
-        for frame in frames.video { await delegate?.playbackSession(self, didDecodeVideoFrame: frame) }
-        for frame in frames.audio { audioOutput.enqueue(frame) }
+        show(frames.video)
+        play(frames.audio)
     }
 
-    private var blockCount = 0
-    private var demuxVideoCount = 0
-    private var demuxAudioCount = 0
-    private var decodedVideoCount = 0
-    private var decodedAudioCount = 0
-
-    private func processBlock() async throws {
-        let blockData: Data? = getBlockData()
-        guard let blockData else { return }
-
-        blockCount += 1
-
-        // Demux MPEG-2 PS pack → extract video/audio elementary stream data
-        let audioStreamID = (navigator as? any PlaybackNavigatorProtocol).map { $0.audioStreamID ?? 0 }
-        let demuxed = PESDemuxer.demux(sector: blockData, audioStreamID: audioStreamID ?? 0x80)
-
-        if let videoES = demuxed.videoData {
-            demuxVideoCount += 1
-            for videoFrame in try decoder.decodeVideo(videoES, pts: demuxed.videoPTS) {
-                decodedVideoCount += 1
-                if decodedVideoCount <= 5 {
-                    log.info("Decoded video frame #\(self.decodedVideoCount): \(videoFrame.width)x\(videoFrame.height), \(videoFrame.data.count) bytes, after \(self.blockCount) blocks")
-                }
-                await delegate?.playbackSession(self, didDecodeVideoFrame: videoFrame)
-            }
-        }
-
-        if let audioES = demuxed.audioData {
-            demuxAudioCount += 1
-            for audioFrame in try decoder.decodeAudio(audioES, pts: demuxed.audioPTS) {
-                decodedAudioCount += 1
-                audioOutput.enqueue(audioFrame)
-            }
-        }
-
-        if blockCount % 500 == 0 {
-            log.info("Block stats: \(self.blockCount) blocks, demuxed \(self.demuxVideoCount) video / \(self.demuxAudioCount) audio, decoded \(self.decodedVideoCount) video / \(self.decodedAudioCount) audio frames")
+    private func show(_ frames: [VideoFrame]) {
+        for frame in frames {
+            if let time = timeline.time(of: frame) { output.enqueue(frame, at: time) }
         }
     }
 
-    private func getBlockData() -> Data? {
-        if let playbackNav = navigator as? any PlaybackNavigatorProtocol {
-            return playbackNav.lastBlockData()
+    private func play(_ frames: [AudioFrame]) {
+        for frame in frames {
+            if let time = timeline.time(of: frame) { output.enqueue(frame, at: time) }
         }
+    }
+
+    // MARK: - Navigator
+
+    private func lastBlock() -> Data? {
+        if let navigator = navigator as? any PlaybackNavigatorProtocol { return navigator.lastBlockData() }
         #if HAS_DVD_BRIDGES
-        if let liveNav = navigator as? LiveDVDNavigator {
-            return liveNav.lastBlockData()
-        }
+        if let navigator = navigator as? LiveDVDNavigator { return navigator.lastBlockData() }
         #endif
         return nil
     }
 
     private func skipStill() async throws {
-        if let playbackNav = navigator as? any PlaybackNavigatorProtocol {
-            try await playbackNav.stillSkip()
-            return
-        }
+        if let navigator = navigator as? any PlaybackNavigatorProtocol { return try await navigator.stillSkip() }
         #if HAS_DVD_BRIDGES
-        if let liveNav = navigator as? LiveDVDNavigator {
-            try liveNav.stillSkip()
-        }
+        if let navigator = navigator as? LiveDVDNavigator { try navigator.stillSkip() }
         #endif
     }
 
     private func skipWait() async throws {
-        if let playbackNav = navigator as? any PlaybackNavigatorProtocol {
-            try await playbackNav.waitSkip()
-            return
-        }
+        if let navigator = navigator as? any PlaybackNavigatorProtocol { return try await navigator.waitSkip() }
         #if HAS_DVD_BRIDGES
-        if let liveNav = navigator as? LiveDVDNavigator {
-            try liveNav.waitSkip()
-        }
-        #endif
-    }
-
-    private func checkMenuState() async {
-        if let playbackNav = navigator as? any PlaybackNavigatorProtocol, playbackNav.isInMenu {
-            await delegate?.playbackSessionDidEnterMenu(self)
-            return
-        }
-        #if HAS_DVD_BRIDGES
-        if let liveNav = navigator as? LiveDVDNavigator, liveNav.isInMenu {
-            await delegate?.playbackSessionDidEnterMenu(self)
-        }
+        if let navigator = navigator as? LiveDVDNavigator { try navigator.waitSkip() }
         #endif
     }
 }

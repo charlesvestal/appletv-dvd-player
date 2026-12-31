@@ -8,9 +8,7 @@ final class PlayerViewController: UIViewController {
     private var session: PlaybackSession?
     private var playbackTask: Task<Void, Never>?
 
-    #if canImport(MetalKit)
-    private var renderer: DVDVideoRenderer?
-    #endif
+    private let output = SampleBufferOutput()
 
     init(source: DVDSource) {
         self.source = source
@@ -23,17 +21,7 @@ final class PlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .black
 
-        #if canImport(MetalKit)
-        do {
-            let r = try DVDVideoRenderer()
-            self.renderer = r
-            r.metalView.frame = view.bounds
-            r.metalView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            view.addSubview(r.metalView)
-        } catch {
-            showError("Metal init failed: \(error)")
-        }
-        #endif
+        view.layer.addSublayer(output.layer)
 
         // Show loading indicator
         let spinner = UIActivityIndicatorView(style: .large)
@@ -43,6 +31,14 @@ final class PlayerViewController: UIViewController {
         view.addSubview(spinner)
 
         startPlayback()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        output.layer.frame = view.bounds
+        CATransaction.commit()
     }
 
     private func startPlayback() {
@@ -86,8 +82,7 @@ final class PlayerViewController: UIViewController {
                     #endif
                 }
 
-                let audio = DVDAudioOutput()
-                let session = PlaybackSession(navigator: navigator, decoder: decoder, audioOutput: audio)
+                let session = PlaybackSession(navigator: navigator, decoder: decoder, output: output)
                 session.delegate = self
                 self.session = session
 
@@ -136,6 +131,7 @@ final class PlayerViewController: UIViewController {
             case .rightArrow: handleCommand(.right)
             case .select:     handleCommand(.select)
             case .menu:       handleCommand(.menu)
+            case .playPause:  session.map { $0.setPaused(!$0.isPaused) }
             default: super.pressesBegan(presses, with: event)
             }
         }
@@ -166,23 +162,11 @@ final class PlayerViewController: UIViewController {
 }
 
 extension PlayerViewController: PlaybackSessionDelegate {
-    func playbackSession(_ session: PlaybackSession, didDecodeVideoFrame frame: VideoFrame) async {
-        #if canImport(MetalKit)
-        await MainActor.run {
-            try? renderer?.render(frame: frame)
-        }
-        #endif
-    }
-
     func playbackSessionDidStop(_ session: PlaybackSession) async {
         log.info("PlaybackSession stopped — popping view controller")
         await MainActor.run {
-            navigationController?.popViewController(animated: true)
+            _ = navigationController?.popViewController(animated: true)
         }
-    }
-
-    func playbackSessionDidEnterMenu(_ session: PlaybackSession) async {
-        // Could update UI to show menu navigation hints
     }
 }
 

@@ -7,6 +7,8 @@ packages:
   AMSMB2:
     url: https://github.com/amosavian/AMSMB2
     from: "3.0.0"
+  DVDKit:
+    path: Packages/DVDKit
 targets:
   AppleTVDVDPlayer:
     type: application
@@ -14,8 +16,6 @@ targets:
     sources:
       - Apps/AppleTVDVDPlayer/Sources
       - path: Packages/DVDPlaybackCore/Sources/DVDPlaybackCore
-        excludes:
-          - "Render/DVDShaders.metal"
       - path: Packages/DVDBridges/CDVDNavBridge
         compilerFlags:
           - "-I$(SRCROOT)/ThirdParty/include"
@@ -26,6 +26,7 @@ targets:
       - Apps/AppleTVDVDPlayer/Resources
     dependencies:
       - package: AMSMB2
+      - package: DVDKit
     settings:
       base:
         INFOPLIST_FILE: Apps/AppleTVDVDPlayer/Resources/Info.plist

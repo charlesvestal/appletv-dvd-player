@@ -22,6 +22,8 @@ struct CFFDecoder {
     AVCodecContext *audioCtx;
     AVCodecParserContext *audioParser;
     SwrContext *swrCtx;
+    AVChannelLayout swrLayout;  // Input that swrCtx was made for
+    int swrRate, swrFormat;
     AVFrame *audioFrame;
     AVPacket *audioPacket;
 };
@@ -72,6 +74,7 @@ void cffdecoder_destroy(CFFDecoder *dec) {
     if (dec->audioCtx) avcodec_free_context(&dec->audioCtx);
     if (dec->swsCtx) sws_freeContext(dec->swsCtx);
     if (dec->swrCtx) swr_free(&dec->swrCtx);
+    av_channel_layout_uninit(&dec->swrLayout);
     if (dec->videoFrame) av_frame_free(&dec->videoFrame);
     if (dec->audioFrame) av_frame_free(&dec->audioFrame);
     if (dec->videoPacket) av_packet_free(&dec->videoPacket);
@@ -155,6 +158,16 @@ int cffdecoder_recv_video_frame(CFFDecoder *dec, CFFVideoFrame *outFrame) {
     outFrame->nv12DataSize = nv12Size;
     outFrame->pts = dec->videoFrame->pts;
 
+    // Film on NTSC discs shows some frames for three fields instead of two.
+    AVRational rate = dec->videoCtx->framerate;
+    if (rate.num <= 0 || rate.den <= 0) rate = height % 288 == 0 ? (AVRational){25, 1} : (AVRational){30000, 1001};
+    outFrame->duration = av_rescale(90000LL * rate.den, 2 + dec->videoFrame->repeat_pict, 2LL * rate.num);
+
+    AVRational aspect = dec->videoFrame->sample_aspect_ratio;
+    int known = aspect.num > 0 && aspect.den > 0;
+    outFrame->aspectWidth = known ? aspect.num : 1;
+    outFrame->aspectHeight = known ? aspect.den : 1;
+
     return 0;
 }
 
@@ -180,13 +193,24 @@ int cffdecoder_recv_audio_frame(CFFDecoder *dec, CFFAudioFrame *outFrame) {
     // Resample to float32 interleaved stereo
     int outChannels = 2;
 
+    // Tracks and menus on one disc can have different channel counts.
+    if (dec->swrCtx && (dec->swrRate != sampleRate || dec->swrFormat != dec->audioFrame->format
+                        || av_channel_layout_compare(&dec->swrLayout, &dec->audioFrame->ch_layout) != 0)) {
+        swr_free(&dec->swrCtx);
+    }
     if (!dec->swrCtx) {
         AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
         swr_alloc_set_opts2(&dec->swrCtx,
                             &outLayout, AV_SAMPLE_FMT_FLT, sampleRate,
                             &dec->audioFrame->ch_layout, dec->audioFrame->format, sampleRate,
                             0, NULL);
-        swr_init(dec->swrCtx);
+        if (!dec->swrCtx || swr_init(dec->swrCtx) < 0) {
+            swr_free(&dec->swrCtx);
+            return -1;
+        }
+        av_channel_layout_copy(&dec->swrLayout, &dec->audioFrame->ch_layout);
+        dec->swrRate = sampleRate;
+        dec->swrFormat = dec->audioFrame->format;
     }
 
     int outSamples = swr_get_out_samples(dec->swrCtx, sampleCount);
@@ -213,19 +237,24 @@ int cffdecoder_recv_audio_frame(CFFDecoder *dec, CFFAudioFrame *outFrame) {
     return 0;
 }
 
-void cffdecoder_flush(CFFDecoder *dec) {
+void cffdecoder_flush_audio(CFFDecoder *dec) {
     if (!dec) return;
-    if (dec->videoCtx) avcodec_flush_buffers(dec->videoCtx);
     if (dec->audioCtx) avcodec_flush_buffers(dec->audioCtx);
-
-    // Reset parsers so they don't carry stale state across seeks/chapter changes
-    if (dec->videoParser) {
-        av_parser_close(dec->videoParser);
-        dec->videoParser = av_parser_init(AV_CODEC_ID_MPEG2VIDEO);
-    }
     if (dec->audioParser) {
         av_parser_close(dec->audioParser);
         dec->audioParser = av_parser_init(AV_CODEC_ID_AC3);
+    }
+}
+
+void cffdecoder_flush(CFFDecoder *dec) {
+    if (!dec) return;
+    cffdecoder_flush_audio(dec);
+    if (dec->videoCtx) avcodec_flush_buffers(dec->videoCtx);
+
+    // Reset the parser so it doesn't carry stale state across jumps
+    if (dec->videoParser) {
+        av_parser_close(dec->videoParser);
+        dec->videoParser = av_parser_init(AV_CODEC_ID_MPEG2VIDEO);
     }
 }
 

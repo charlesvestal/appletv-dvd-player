@@ -52,6 +52,10 @@ public final class LiveDVDDecoder: DVDDecoderProtocol, @unchecked Sendable {
         lock.withLock { cffdecoder_flush(decoder) }
     }
 
+    public func flushAudio() {
+        lock.withLock { cffdecoder_flush_audio(decoder) }
+    }
+
     // MARK: - Private (call with the lock held)
 
     private typealias SendFunction =
@@ -87,7 +91,8 @@ public final class LiveDVDDecoder: DVDDecoderProtocol, @unchecked Sendable {
                 height: Int(frame.height),
                 data: Data(bytes: frame.nv12Data, count: Int(frame.nv12DataSize)),
                 pts: frame.pts == noPTS ? nil : frame.pts,
-                isNV12: true))
+                duration: frame.duration,
+                pixelAspect: .init(width: Int(frame.aspectWidth), height: Int(frame.aspectHeight))))
             cffdecoder_free_video_frame(&frame)
         }
         return frames

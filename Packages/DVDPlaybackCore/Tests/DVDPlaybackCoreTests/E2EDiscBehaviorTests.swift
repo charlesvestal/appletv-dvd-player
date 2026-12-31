@@ -4,7 +4,7 @@ import XCTest
 
 /// Plays the menu test disc through the navigator, demuxer, decoder and session.
 final class E2EDiscBehaviorTests: XCTestCase {
-    private var recorder: Recorder!
+    private var recorder: TestOutput!
     private var session: PlaybackSession!
     private var navigator: NativeDVDNavigator!
     private var playback: Task<Void, Error>!
@@ -13,10 +13,9 @@ final class E2EDiscBehaviorTests: XCTestCase {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../sample-generator/output/disc_13_menus/VIDEO_TS").standardizedFileURL
         try XCTSkipUnless(FileManager.default.fileExists(atPath: folder.path), "Run sample-generator/generate_all.sh")
-        recorder = Recorder()
+        recorder = TestOutput(speed: 5)
         navigator = try await NativeDVDNavigator(provider: FolderProvider(folder: folder))
-        session = PlaybackSession(navigator: navigator, decoder: try LiveDVDDecoder(), audioOutput: recorder)
-        session.delegate = recorder
+        session = PlaybackSession(navigator: navigator, decoder: try LiveDVDDecoder(), output: recorder)
         playback = Task { [session] in try await session!.start() }
     }
 
@@ -29,6 +28,7 @@ final class E2EDiscBehaviorTests: XCTestCase {
         try await waitForMenu()
         let shown = recorder.videoCount
         XCTAssertEqual(shown, 30, "every picture of the one second menu")
+        XCTAssertEqual(recorder.videoTimes, (0..<30).map { recorder.videoTimes[0] + $0 * 3003 }, "even spacing")
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(recorder.videoCount, shown, "the menu must wait")
         XCTAssertTrue(navigator.isInMenu)
@@ -72,6 +72,19 @@ final class E2EDiscBehaviorTests: XCTestCase {
         try await wait("title") { self.navigator.domain == .title }
     }
 
+    func testPauseStopsTheClock() async throws {
+        try await waitForMenu()
+        try await session.handleRemoteCommand(.select)
+        try await wait("title audio") { self.recorder.audioCount > 60 }
+        session.setPaused(true)
+        try await wait("pause") { !self.recorder.isRunning }
+        let time = recorder.time
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(recorder.time, time)
+        session.setPaused(false)
+        try await wait("playback") { self.recorder.time > time }
+    }
+
     // MARK: - Helpers
 
     /// Wait until a menu has loaded and nothing more is being decoded.
@@ -94,40 +107,5 @@ final class E2EDiscBehaviorTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(1))
         }
     }
-}
-
-/// Collects decoded frames in place of the screen and speaker.
-private final class Recorder: AudioOutputProtocol, PlaybackSessionDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private var video = 0
-    private var audio: [AudioFrame] = []
-
-    var videoCount: Int { lock.withLock { video } }
-    var audioCount: Int { lock.withLock { audio.count } }
-    func reset() { lock.withLock { video = 0; audio = [] } }
-
-    /// Frequency of the last second of sound, from its zero crossings.
-    func frequency() -> Double {
-        let frames = lock.withLock { audio.suffix(31) }
-        let samples = frames.flatMap { frame in
-            frame.samples.withUnsafeBytes { raw in
-                let all = raw.bindMemory(to: Float.self)
-                return stride(from: 0, to: all.count, by: 2).map { all[$0] }
-            }
-        }
-        let crossings = zip(samples, samples.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
-        return Double(crossings) * 48000 / Double(samples.count)
-    }
-
-    var queuedFrameCount: Int { 0 }
-    func enqueue(_ frame: AudioFrame) { lock.withLock { audio.append(frame) } }
-    func start() throws {}
-    func stop() {}
-
-    func playbackSession(_ session: PlaybackSession, didDecodeVideoFrame frame: VideoFrame) async {
-        lock.withLock { video += 1 }
-    }
-    func playbackSessionDidStop(_ session: PlaybackSession) async {}
-    func playbackSessionDidEnterMenu(_ session: PlaybackSession) async {}
 }
 #endif

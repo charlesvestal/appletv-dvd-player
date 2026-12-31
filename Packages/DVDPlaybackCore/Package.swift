@@ -20,7 +20,6 @@ let package = Package(
                          condition: .when(platforms: [.macOS])),
             ],
             path: "Sources/DVDPlaybackCore",
-            exclude: ["Render/DVDShaders.metal"],
             swiftSettings: [.define("HAS_FFMPEG_BRIDGE", .when(platforms: [.macOS]))]
         ),
         .testTarget(

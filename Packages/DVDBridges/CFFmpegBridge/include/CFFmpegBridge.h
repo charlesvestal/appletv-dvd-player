@@ -8,6 +8,8 @@ typedef struct CFFVideoFrame {
     uint8_t *nv12Data;
     int nv12DataSize;
     int64_t pts;
+    int64_t duration;               // 90 kHz units
+    int aspectWidth, aspectHeight;  // Shape of one pixel
 } CFFVideoFrame;
 
 typedef struct CFFAudioFrame {
@@ -31,6 +33,7 @@ int cffdecoder_recv_video_frame(CFFDecoder *dec, CFFVideoFrame *outFrame);
 int cffdecoder_send_audio(CFFDecoder *dec, const uint8_t *data, int size, int64_t pts, int *consumed);
 int cffdecoder_end_audio(CFFDecoder *dec);
 int cffdecoder_recv_audio_frame(CFFDecoder *dec, CFFAudioFrame *outFrame);
+void cffdecoder_flush_audio(CFFDecoder *dec);
 void cffdecoder_flush(CFFDecoder *dec);
 void cffdecoder_free_video_frame(CFFVideoFrame *frame);
 void cffdecoder_free_audio_frame(CFFAudioFrame *frame);
