@@ -114,12 +114,13 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
 
     /// Go to a time in the film, in seconds. Returns false if that is not possible here.
     public func seek(to time: Double) async throws -> Bool {
-        let plan = lock.withLock { () -> (cell: Int, elapsed: Double, sector: UInt32, last: UInt32, set: VOBSet, jumps: Int)? in
+        let plan = lock.withLock { () -> (cell: Int, elapsed: Double, sector: UInt32, first: UInt32, last: UInt32, set: VOBSet, jumps: Int)? in
             guard let target = vm.cell(at: time) else { return nil }
             let cell = vm.currentPGC.cellPlaybackTable[target.index]
             // Start from the current place if it is in the same cell.
             let sector = target.index == vm.currentCellIndex ? vm.currentNav?.sector : nil
-            return (target.index, target.elapsed, sector ?? cell.firstVOBUStartSector, cell.lastVOBUStartSector,
+            return (target.index, target.elapsed, sector ?? cell.firstVOBUStartSector,
+                    cell.firstVOBUStartSector, cell.lastVOBUStartSector,
                     currentSet, vm.userJumpCount)
         }
         guard let plan, case .title(let vts) = plan.set else { return false }
@@ -135,6 +136,11 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
             let step: NavPack.SearchOffset?
             if missing < 0, !forwardOnly {
                 let back = nav.searchOffsets.filter { $0.seconds < 0 }
+                if back.isEmpty, sector != plan.first {
+                    sector = plan.first
+                    forwardOnly = true
+                    continue
+                }
                 step = back.filter { $0.seconds <= missing }.max { $0.seconds < $1.seconds }
                     ?? back.min { $0.seconds < $1.seconds }
                 forwardOnly = step.map { $0.seconds <= missing } ?? true
