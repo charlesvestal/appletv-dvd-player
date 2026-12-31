@@ -7,26 +7,42 @@ import Testing
 struct VirtualMachineTests {
     private typealias Bytes = (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
 
-    private func machine(_ commands: [Bytes]) -> DVDVirtualMachine {
-        let time = try! DVDTime(from: &reader)
-        let pgc = ProgramChain(
-            preCommands: commands.map { DVDCommand(bytes: $0) }, postCommands: [], cellCommands: [],
-            programMap: [], cellPlaybackTable: [], playbackTime: time,
+    private func chain(pre: [Bytes] = [], cells: UInt32 = 0) -> ProgramChain {
+        let time = DVDTime(hours: 0, minutes: 0, seconds: 1, frames: 0, frameRate: .fps25)
+        let table = (0..<cells).map {
+            CellPlayback(
+                blockMode: .notInBlock, blockType: .none, seamlessPlayback: false, interleaved: false,
+                stcDiscontinuity: false, seamlessAngle: false, playbackTime: time,
+                firstVOBUStartSector: $0 * 100, firstILVUEndSector: 0,
+                lastVOBUStartSector: $0 * 100, lastVOBUEndSector: $0 * 100 + 99)
+        }
+        return ProgramChain(
+            preCommands: pre.map { DVDCommand(bytes: $0) }, postCommands: [], cellCommands: [],
+            programMap: (0..<cells).map { UInt8($0 + 1) }, cellPlaybackTable: table, playbackTime: time,
             audioStreamControl: [], subpictureStreamControl: [],
             nextPGCNumber: 0, previousPGCNumber: 0, goUpPGCNumber: 0,
             stillTime: 0, pgPlaybackMode: 0, palette: [])
+    }
+
+    private func machine(_ commands: [Bytes], title: ProgramChain? = nil) -> DVDVirtualMachine {
         var video = IFOReader(data: Data([0x40, 0]))
+        let attributes = try! VideoAttributes(from: &video)
+        // Title 1: title set 1, title 1, one angle, two chapters
+        var pointer = IFOReader(data: Data([0, 1, 0, 2, 0, 0, 1, 1, 0, 0, 0, 0]))
         let vmg = VMGInfo(
-            titleSearchPointers: [], firstPlayPGC: pgc, menus: MenuTable(),
-            menuVideoAttributes: try! VideoAttributes(from: &video), menuAudioAttributes: [],
-            menuSubpictureAttributes: [], numberOfVTS: 0)
-        let vm = DVDVirtualMachine(discInfo: DVDDiscInfo(vmg: vmg, vtsList: []))
+            titleSearchPointers: title == nil ? [] : [try! TitleSearchPointer(from: &pointer)],
+            firstPlayPGC: chain(pre: commands), menus: MenuTable(),
+            menuVideoAttributes: attributes, menuAudioAttributes: [], menuSubpictureAttributes: [], numberOfVTS: 1)
+        let vts = title.map {
+            VTSInfo(vtsNumber: 1, pgcInfoTable: [$0],
+                    partOfTitleSearchTable: [[PartOfTitle(pgcNumber: 1, programNumber: 1),
+                                              PartOfTitle(pgcNumber: 1, programNumber: 2)]],
+                    cellAddressTable: [], menus: MenuTable(), videoAttributes: attributes,
+                    audioAttributes: [], menuAudioAttributes: [], subpictureAttributes: [])
+        }
+        let vm = DVDVirtualMachine(discInfo: DVDDiscInfo(vmg: vmg, vtsList: vts.map { [$0] } ?? []))
         vm.start()
         return vm
-    }
-    private var reader: IFOReader {
-        get { IFOReader(data: Data([0, 0, 0, 0xC0])) }
-        nonmutating set {}
     }
 
     private func set(_ register: UInt8, _ value: UInt8) -> Bytes { (0x71, 0, 0, register, 0, value, 0, 0) }
@@ -50,5 +66,27 @@ struct VirtualMachineTests {
 
     @Test func jumpToMissingTitleStops() {
         #expect(machine([(0x30, 2, 0, 0, 0, 9, 0, 0)]).nextAction() == .stop)
+    }
+
+    private let playTitle1: Bytes = (0x30, 2, 0, 0, 0, 1, 0, 0)
+    private let exit: Bytes = (0x30, 1, 0, 0, 0, 0, 0, 0)
+
+    @Test func chapterLinkSkipsPreCommands() {
+        // The title adds 1 to register 0, then links to chapter 2.
+        let title = chain(pre: [(0x73, 0, 0, 0, 0, 1, 0, 0), (0x20, 5, 0, 0, 0, 0, 0, 2)], cells: 2)
+        let vm = machine([playTitle1], title: title)
+        #expect(vm.nextAction() == .cellChange)
+        #expect(vm.currentCellIndex == 1)
+        #expect(vm.registers.getGPRM(0) == 1)
+    }
+
+    @Test func titleChosenByUserPlaysDespiteJump() {
+        let title = chain(pre: [exit], cells: 2)
+        #expect(machine([playTitle1], title: title).nextAction() == .stop)
+
+        let vm = machine([], title: title)
+        #expect(vm.playTitle(1))
+        #expect(vm.nextAction() == .cellChange)
+        #expect(!vm.playTitle(2))
     }
 }

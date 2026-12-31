@@ -6,7 +6,10 @@
 // A step is TRIGGER:COMMAND.
 //   TRIGGER  still  = at an infinite still
 //            navN   = after N more NAV packs and the first sector that follows
-//   COMMAND  up down left right select menu titlemenu angleN
+//            menuN  = the same, counting only NAV packs with buttons
+// Angle commands wait until a VOBU that does not end an interleaved unit. In the last
+// one libdvdnav has already chosen its next read and switches a unit later than we do.
+//   COMMAND  up down left right select menu titlemenu titleN angleN
 #include <dvdnav/dvdnav.h>
 #include <dvdnav/dvdnav_events.h>
 #include <dvdread/nav_types.h>
@@ -41,6 +44,7 @@ static void command(dvdnav_t *nav, const char *name) {
     else if (!strcmp(name, "select")) ok = dvdnav_button_activate(nav, pci);
     else if (!strcmp(name, "menu")) ok = dvdnav_menu_call(nav, DVD_MENU_Root);
     else if (!strcmp(name, "titlemenu")) ok = dvdnav_menu_call(nav, DVD_MENU_Title);
+    else if (!strncmp(name, "title", 5)) ok = dvdnav_title_play(nav, atoi(name + 5));
     else if (!strncmp(name, "angle", 5)) ok = dvdnav_angle_change(nav, atoi(name + 5));
     (void)ok;
     int32_t button = 0;
@@ -58,7 +62,7 @@ int main(int argc, char **argv) {
     dvdnav_audio_language_select(nav, "en");
     dvdnav_spu_language_select(nav, "en");
 
-    int step = 2, navs = 0, total = 0, idle = 0;
+    int step = 2, navs = 0, menus = 0, unit_end = 0, total = 0, idle = 0;
     uint8_t buffer[2048];
     while (total < 200 && idle < 1000) {
         int32_t event = 0, length = 0;
@@ -72,9 +76,11 @@ int main(int argc, char **argv) {
             idle = 0;
             blocks++;
             for (int i = 0; i < 2048; i++) hash = (hash ^ buffer[i]) * 16777619u;
-            if (blocks == 1 && step < argc && !strncmp(argv[step], "nav", 3) && navs >= atoi(argv[step] + 3)) {
+            if (blocks == 1 && step < argc && !(unit_end && strstr(argv[step], ":angle"))
+                && ((!strncmp(argv[step], "nav", 3) && navs >= atoi(argv[step] + 3))
+                    || (!strncmp(argv[step], "menu", 4) && menus >= atoi(argv[step] + 4)))) {
                 command(nav, strchr(argv[step], ':') + 1);
-                step++; navs = 0;
+                step++; navs = 0; menus = 0;
             }
         } else if (event == DVDNAV_NAV_PACKET) {
             idle = 0;
@@ -87,6 +93,8 @@ int main(int argc, char **argv) {
                    pci->hli.hl_gi.btn_ns, pci->hli.hl_gi.btn_ns ? button : 0,
                    dvdnav_get_active_audio_stream(nav));
             navs++; total++;
+            unit_end = (dvdnav_get_current_nav_dsi(nav)->sml_pbi.category & 0x5000) == 0x5000;
+            if (dvdnav_get_current_nav_pci(nav)->hli.hl_gi.btn_ns > 0) menus++;
         } else if (event == DVDNAV_STILL_FRAME) {
             flush_blocks();
             int still = ((dvdnav_still_event_t *)buffer)->length;
@@ -94,7 +102,7 @@ int main(int argc, char **argv) {
             if (still != 0xff) { dvdnav_still_skip(nav); continue; }
             if (step >= argc || strncmp(argv[step], "still", 5)) { printf("end\n"); break; }
             command(nav, strchr(argv[step], ':') + 1);
-            step++; navs = 0;
+            step++; navs = 0; menus = 0;
         } else if (event == DVDNAV_WAIT) {
             dvdnav_wait_skip(nav);
         } else if (event == DVDNAV_STOP) {

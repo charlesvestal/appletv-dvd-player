@@ -72,6 +72,12 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
         }
     }
 
+    /// Play a title directly. Returns false if it does not exist.
+    @discardableResult
+    public func playTitle(_ number: Int) -> Bool {
+        lock.withLock { vm.playTitle(number) }
+    }
+
     public func setAngle(_ angle: Int) async throws {
         lock.withLock { vm.registers.angle = max(1, min(angle, angleTotal)) }
     }

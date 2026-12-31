@@ -61,6 +61,17 @@ final class E2EDiscBehaviorTests: XCTestCase {
         XCTAssertEqual(recorder.frequency(), 880, accuracy: 20)
     }
 
+    func testMenuButtonOpensRootMenuThenResumes() async throws {
+        try await waitForMenu()
+        try await session.handleRemoteCommand(.select)
+        try await wait("title") { self.navigator.domain == .title }
+        try await session.handleRemoteCommand(.menu)
+        try await wait("root menu") { self.navigator.domain == .vtsm }
+        try await waitForMenu()
+        try await session.handleRemoteCommand(.menu)
+        try await wait("title") { self.navigator.domain == .title }
+    }
+
     // MARK: - Helpers
 
     /// Wait until a menu has loaded and nothing more is being decoded.

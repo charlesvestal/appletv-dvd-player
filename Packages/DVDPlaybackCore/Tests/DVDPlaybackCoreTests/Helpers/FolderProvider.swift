@@ -13,7 +13,8 @@ struct FolderProvider: DVDFileProvider {
     }
 
     func fileSize(name: String) async throws -> UInt64 {
-        let attributes = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(name).path)
+        let attributes = try FileManager.default.attributesOfItem(
+            atPath: folder.appendingPathComponent(name).resolvingSymlinksInPath().path)
         return attributes[.size] as! UInt64
     }
 

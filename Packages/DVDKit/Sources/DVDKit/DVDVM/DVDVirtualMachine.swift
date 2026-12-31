@@ -63,6 +63,9 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     private var phase: Phase = .preCommands
     private var commandIndex = 0
     private var startCellIndex = 0
+    /// Set while a title chosen by the user starts. Some discs answer that with a jump
+    /// back to a menu, which is ignored.
+    private var ignoresPreCommandJumps = false
     private var vobu: VOBU?
     /// The VOBU before the current one in this cell. Reading runs ahead of the picture,
     /// so this is where a title resumes after a menu.
@@ -149,6 +152,8 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         case .goto(let line):
             commandIndex = max(0, line - 1)
         case .break:
+            commandIndex = commands.count
+        case _ where phase == .preCommands && ignoresPreCommandJumps:
             commandIndex = commands.count
         case let action:
             perform(action)
@@ -338,13 +343,21 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     }
 
     /// Open the root menu of the title set, or the disc menu if there is none.
-    /// Returns false if the disc has no menu.
+    /// Returns false if the disc has no menu, or if its root menu is already open.
     @discardableResult
     public func callMenu() -> Bool {
-        guard domain == .title else { return false }
+        if domain == .vtsm, let menus = currentVTS?.menus, menus.index(ofMenu: 3) == currentPGCIndex { return false }
         let point = makeResumePoint(cell: 0)
         guard openMenu(.vtsMenu(vts: nil, title: nil, id: 3)) || openMenu(.vmgmMenu(id: 2)) else { return false }
         resumePoint = point
+        return true
+    }
+
+    /// Play a title without going through the menus. Returns false if it does not exist.
+    @discardableResult
+    public func playTitle(_ number: Int, chapter: Int = 1) -> Bool {
+        guard jump(toTitle: number, chapter: chapter) else { return false }
+        ignoresPreCommandJumps = true
         return true
     }
 
@@ -434,7 +447,8 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         case .pgc(let number):
             return stopUnless(startPGC(number: number))
         case .chapter(let number):
-            return jump(toVTSTitle: Int(registers.getSPRM(5)), chapter: number)
+            guard jump(toVTSTitle: Int(registers.getSPRM(5)), chapter: number) else { return false }
+            commandIndex = currentPGC.preCommands.count // This link does not run them.
         case .program(let number):
             guard programs.indices.contains(number - 1) else { return false }
             playProgram(number - 1)
@@ -485,6 +499,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         currentPGCIndex = index
         currentCellIndex = cell
         startCellIndex = cell
+        ignoresPreCommandJumps = false
         commandIndex = 0
         phase = .preCommands
         vobu = nil
