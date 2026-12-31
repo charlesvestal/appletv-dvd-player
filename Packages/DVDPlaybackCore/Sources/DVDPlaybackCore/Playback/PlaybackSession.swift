@@ -55,9 +55,16 @@ public final class PlaybackSession: @unchecked Sendable {
         state.withLock { $0.commandCount += 1 }
     }
 
-    /// Go from the film to the disc's menu. Returns false if the player should close instead.
+    /// Go up one level in the menus. Returns false if the player should close instead.
     public func goBack() -> Bool {
         guard let navigator = navigator as? NativeDVDNavigator, navigator.goBack() else { return false }
+        state.withLock { $0.commandCount += 1 }
+        return true
+    }
+
+    /// Open the disc's own menu. Returns false if it has none.
+    public func openDiscMenu() -> Bool {
+        guard let navigator = navigator as? NativeDVDNavigator, navigator.openDiscMenu() else { return false }
         state.withLock { $0.commandCount += 1 }
         return true
     }

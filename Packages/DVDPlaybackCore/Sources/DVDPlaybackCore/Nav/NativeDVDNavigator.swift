@@ -24,8 +24,6 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
     }
     private var loadedSet: VOBSet = .none
     private var reportedJumpCount = 0
-    /// Whether `goBack` opened the menu, and nothing was chosen there yet.
-    private var backOpenedMenu = false
 
     /// - Parameter isWidescreen: Shape of the TV. Discs can ask for it to choose a menu.
     public init(provider: DVDFileProvider, isWidescreen: Bool = true) async throws {
@@ -78,9 +76,7 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
             case .down: vm.moveHighlight(.down)
             case .left: vm.moveHighlight(.left)
             case .right: vm.moveHighlight(.right)
-            case .select:
-                backOpenedMenu = false
-                vm.activateButton()
+            case .select: vm.activateButton()
             case .menu: if !vm.callMenu() { vm.resume() }
             case .resume: vm.resume()
             case .nextChapter: vm.playChapter(vm.chapter + 1)
@@ -89,17 +85,12 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
         }
     }
 
-    /// Go from the film to the disc's menu, and from another menu to the root menu.
-    /// Returns false if there is nowhere to go, so the player should close.
-    public func goBack() -> Bool {
-        lock.withLock {
-            // Some root menus are several program chains, so the disc cannot always tell
-            // that its root menu is open.
-            if vm.isInMenu, backOpenedMenu { return false }
-            backOpenedMenu = vm.callMenu()
-            return backOpenedMenu
-        }
-    }
+    /// Go up one level: from the film to its menu, and from a menu to the one before it.
+    /// Returns false at the top, so the player should close.
+    public func goBack() -> Bool { lock.withLock { vm.goBack() } }
+
+    /// Open the disc's own menu. Returns false if it has none.
+    public func openDiscMenu() -> Bool { lock.withLock { vm.callMenu() } }
 
     public var options: DiscOptions {
         lock.withLock {

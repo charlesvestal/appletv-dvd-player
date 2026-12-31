@@ -50,6 +50,36 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         var registers: [UInt16]
     }
 
+    /// A menu that Back can return to.
+    private struct MenuPlace {
+        var domain: Domain
+        var vtsIndex: Int?
+        var pgcIndex: Int
+        var cellIndex: Int
+        /// Tell menus apart, because one menu can be several program chains.
+        var buttons: [DVDButton]
+        var registers: DVDRegisters
+        /// Registers when the menu appeared, to see what the user changed there.
+        var firstRegisters: DVDRegisters
+
+        /// The buttons are in the same places, as on the pages of one menu.
+        func looksLike(_ other: MenuPlace) -> Bool {
+            domain == other.domain && vtsIndex == other.vtsIndex && buttons.count == other.buttons.count
+                && zip(buttons, other.buttons).allSatisfy {
+                    abs($0.xStart - $1.xStart) < 8 && abs($0.yStart - $1.yStart) < 8
+                        && abs($0.xEnd - $1.xEnd) < 8 && abs($0.yEnd - $1.yEnd) < 8
+                }
+        }
+        /// The buttons also do the same.
+        func isSameMenu(as other: MenuPlace) -> Bool {
+            looksLike(other) && (isSamePlace(as: other) || zip(buttons, other.buttons).allSatisfy { $0.command == $1.command })
+        }
+        func isSamePlace(as other: MenuPlace) -> Bool {
+            domain == other.domain && vtsIndex == other.vtsIndex
+                && pgcIndex == other.pgcIndex && cellIndex == other.cellIndex
+        }
+    }
+
     // MARK: - State
 
     public let discInfo: DVDDiscInfo
@@ -71,6 +101,20 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     /// so this is where a title resumes after a menu.
     private var previousVOBU: UInt32?
     private var resumePoint: ResumePoint?
+    /// The menu on screen, or the last one before a film.
+    private var menu: MenuPlace?
+    /// Menus above the current place, the highest first.
+    private var menusAbove: [MenuPlace] = []
+    /// The menu where the user pressed a button, until the result appears.
+    private var pressedMenu: MenuPlace?
+    /// The first menu that the disc showed by itself.
+    private var topMenu: MenuPlace?
+    /// True if the menu was opened with `callMenu`, so nothing is known about what is above it.
+    private var menuWasCalled = false
+    /// Called, but not on screen yet. Some discs play their logos first.
+    private var awaitsCalledMenu = false
+    /// Keep the highlight when a menu returns, even if the disc asks for a certain button.
+    private var keepsHighlight = false
     /// Goes up when a user command moves playback to another place.
     public private(set) var userJumpCount = 0
     private var reportedVOBSet: (Domain, Int?) = (.firstPlay, nil)
@@ -87,6 +131,12 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     public func start() {
         registers = DVDRegisters()
         resumePoint = nil
+        menu = nil
+        menusAbove = []
+        pressedMenu = nil
+        topMenu = nil
+        menuWasCalled = false
+        awaitsCalledMenu = false
         enter(.firstPlay, vts: nil, pgc: discInfo.vmg.firstPlayPGC, index: 0)
     }
 
@@ -204,8 +254,13 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         vobu?.nav = nav
         vobu?.end = current.start + nav.remainingSectors
 
+        if domain == .title, let pressed = pressedMenu {
+            menusAbove.append(pressed)
+            pressedMenu = nil
+        }
         guard let highlights = nav.highlights else { return }
-        if highlights.isNew, highlights.forcedSelect > 0 {
+        defer { if isInMenu { menuAppeared(highlights) } }
+        if highlights.isNew, highlights.forcedSelect > 0, !keepsHighlight {
             registers.highlightedButton = highlights.forcedSelect
         }
         if registers.highlightedButton > highlights.buttons.count {
@@ -213,6 +268,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         } else if registers.highlightedButton == 0 {
             registers.highlightedButton = 1
         }
+        keepsHighlight = false
     }
 
     private func advanceVOBU(_ current: VOBU) -> VMStepResult? {
@@ -341,7 +397,11 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     /// Run the command of the highlighted button.
     public func activateButton() {
         guard let button = highlightedButton else { return }
-        if perform(DVDCommandExecutor.execute(button.command, registers: &registers)) { userJumpCount += 1 }
+        let place = isInMenu ? currentMenuPlace : nil
+        if perform(DVDCommandExecutor.execute(button.command, registers: &registers)) {
+            userJumpCount += 1
+            pressedMenu = place
+        }
     }
 
     /// Open the root menu of the title set, or the disc menu if there is none.
@@ -353,7 +413,82 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         guard openMenu(.vtsMenu(vts: nil, title: nil, id: 3)) || openMenu(.vmgmMenu(id: 2)) else { return false }
         resumePoint = point
         userJumpCount += 1
+        menusAbove = []
+        pressedMenu = nil
+        menuWasCalled = true
+        awaitsCalledMenu = true
         return true
+    }
+
+    // MARK: - Going back
+
+    /// Go up one level: from a film to the menu where it was started, and from a menu to the
+    /// one before it. Returns false at the top.
+    public func goBack() -> Bool {
+        if let place = pressedMenu ?? menusAbove.popLast() {
+            show(place)
+            return true
+        }
+        if awaitsCalledMenu { return false }
+        guard isInMenu, highlights != nil || menuWasCalled else { return callMenu() }
+        // The disc cannot say what is above a menu that was called.
+        guard menuWasCalled, let topMenu, let menu, !topMenu.isSameMenu(as: menu) else { return false }
+        show(topMenu)
+        return true
+    }
+
+    private var currentMenuPlace: MenuPlace? {
+        guard let highlights else { return nil }
+        var place = MenuPlace(domain: domain, vtsIndex: currentVTSIndex, pgcIndex: currentPGCIndex,
+                              cellIndex: currentCellIndex, buttons: highlights.buttons, registers: registers, firstRegisters: registers)
+        if let menu, menu.isSameMenu(as: place) { place.firstRegisters = menu.firstRegisters }
+        return place
+    }
+
+    /// Keep track of the menus above the current one.
+    private func menuAppeared(_ highlights: ButtonHighlights) {
+        guard !highlights.buttons.isEmpty, let place = currentMenuPlace else { return }
+        let pressed = pressedMenu
+        pressedMenu = nil
+        awaitsCalledMenu = false
+        if let topMenu, topMenu.isSameMenu(as: place) {
+            menusAbove = []
+            menuWasCalled = false
+        } else if let index = menusAbove.firstIndex(where: { $0.isSameMenu(as: place) }) {
+            menusAbove.removeSubrange(index...) // A button on the disc went up.
+        } else if let pressed {
+            // The same layout is another page of the same menu. At the top it is a level, so
+            // that Back does not leave the disc.
+            if !pressed.looksLike(place) || menusAbove.isEmpty && !pressed.isSamePlace(as: place) { menusAbove.append(pressed) }
+        } else if topMenu == nil, !menuWasCalled {
+            topMenu = place
+        } else if let topMenu, !menuWasCalled, menusAbove.isEmpty {
+            menusAbove = [topMenu]
+        }
+        menu = place
+    }
+
+    /// Show a menu again as the user left it.
+    private func show(_ place: MenuPlace) {
+        let list = place.domain == .vmgm ? discInfo.vmg.menus.pgcs : discInfo.vtsList[place.vtsIndex ?? 0].menus.pgcs
+        let point = makeResumePoint(cell: 0)
+        var restored = place.registers
+        // Keep the sound, subtitles and angle, and what the user changed in the menu they leave.
+        for index in 1...3 { restored.setSPRM(index, value: registers.getSPRM(index)) }
+        if isInMenu, let menu {
+            for index in 0..<16 where registers.getGPRM(index) != menu.firstRegisters.getGPRM(index) {
+                restored.setGPRM(index, value: registers.getGPRM(index))
+            }
+        }
+        enter(place.domain, vts: place.vtsIndex, pgc: list[place.pgcIndex], index: place.pgcIndex)
+        registers = restored
+        // From the start of the cell, because later VOBUs may have no picture or button image.
+        playCell(place.cellIndex)
+        resumePoint = point
+        menu = place
+        pressedMenu = nil
+        keepsHighlight = true
+        userJumpCount += 1
     }
 
     /// Play a title without going through the menus. Returns false if it does not exist.
@@ -388,6 +523,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     public func resume() -> Bool {
         guard isInMenu, let point = resumePoint, resume(at: point) else { return false }
         userJumpCount += 1
+        awaitsCalledMenu = false
         return true
     }
 

@@ -11,7 +11,7 @@ private let log = Logger(subsystem: "com.dvdplayer", category: "Player")
 ///
 /// On a menu, the arrows and select go to the disc. During a film, left and right change the
 /// chapter, and select opens the options. Holding select opens them everywhere. Back goes
-/// from the film to the menu, and from the menu out of the player.
+/// up one level: from the film to its menu, up through the menus, then out of the player.
 final class PlayerViewController: UIViewController {
     private let disc: Disc
     private let share: any SMBFiles
@@ -281,7 +281,7 @@ final class PlayerViewController: UIViewController {
             guard let self else { return }
             if action == .close { return self.close() }
             self.dismiss(animated: true)
-            if action == .discMenu, !session.goBack() { self.status.show("This disc has no menu") }
+            if action == .discMenu, !session.openDiscMenu() { self.status.show("This disc has no menu") }
         }
         let options = UIHostingController(rootView: view)
         options.view.backgroundColor = .clear

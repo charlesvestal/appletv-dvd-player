@@ -77,12 +77,15 @@ final class OptionsTests: XCTestCase {
         XCTAssertTrue(navigator.options.canResume)
         XCTAssertFalse(navigator.goBack())
 
-        // Choosing something starts over. The first button returns to the film.
+        // The first button returns to the film. Back shows the menu again.
         try await navigator.send(.up)
         try await navigator.send(.select)
         try await advance(navigator)
         XCTAssertFalse(navigator.options.isInMenu)
         XCTAssertTrue(navigator.goBack())
+        try await advance(navigator)
+        XCTAssertTrue(navigator.options.isInMenu)
+        XCTAssertFalse(navigator.goBack())
     }
 
     func testGoBackWithoutMenu() async throws {
