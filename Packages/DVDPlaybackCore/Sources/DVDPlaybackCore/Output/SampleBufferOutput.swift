@@ -14,6 +14,7 @@ public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
     private let audio = AVSampleBufferAudioRenderer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
 
+    @MainActor
     public init(volume: Float = 1) {
         layer.videoGravity = .resizeAspect
         video = layer.sampleBufferRenderer
@@ -31,12 +32,23 @@ public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
 
     public var isRunning: Bool { synchronizer.rate != 0 }
 
-    public func start() throws {
-        #if !os(macOS)
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try AVAudioSession.sharedInstance().setActive(true)
+    /// Turn on the audio session. Returns how many channels the TV or receiver can play.
+    public static func prepareAudio() throws -> Int {
+        #if os(macOS)
+        return 2
+        #else
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .moviePlayback)
+        try session.setSupportsMultichannelContent(true)
+        try session.setActive(true)
+        let channels = session.maximumOutputNumberOfChannels
+        // If this fails, the system mixes the channels down.
+        if channels >= 6 { try? session.setPreferredOutputNumberOfChannels(6) }
+        return channels
         #endif
     }
+
+    public func start() throws { _ = try Self.prepareAudio() }
 
     public func setRunning(_ running: Bool) { synchronizer.rate = running ? 1 : 0 }
 

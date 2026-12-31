@@ -1,38 +1,94 @@
+import DVDKit
+import DVDNetwork
+import DVDPlaybackCore
+import SwiftUI
 import UIKit
 import os
 
-private let log = Logger(subsystem: "com.dvdplayer", category: "PlayerVC")
+private let log = Logger(subsystem: "com.dvdplayer", category: "Player")
 
+/// Plays a disc.
+///
+/// On a menu, the arrows and select go to the disc. During a film, left and right change the
+/// chapter, and select opens the options. Holding select opens them everywhere. Back goes
+/// from the film to the menu, and from the menu out of the player.
 final class PlayerViewController: UIViewController {
-    private let source: DVDSource
+    private let disc: Disc
+    private let share: any SMBFiles
     private var session: PlaybackSession?
-    private var playbackTask: Task<Void, Never>?
+    private var navigator: NativeDVDNavigator?
+    private var playback: Task<Void, Never>?
 
+    #if DEBUG
+    /// Automatic tests run without sound.
+    private let output = SampleBufferOutput(volume: ProcessInfo.processInfo.environment["MUTE"] == nil ? 1 : 0)
+    #else
     private let output = SampleBufferOutput()
+    #endif
     private lazy var playerLayer = PlayerLayer(output: output)
     private var displayLink: CADisplayLink?
+    private let spinner = UIActivityIndicatorView(style: .large)
+    private let status = StatusLabel()
+    private var selectWasHeld = false
 
-    init(source: DVDSource) {
-        self.source = source
+    /// Show the player over everything else.
+    static func present(_ disc: Disc, share: any SMBFiles) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard var top = scene?.keyWindow?.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        guard !(top is PlayerViewController) else { return }
+        let player = PlayerViewController(disc: disc, share: share)
+        player.modalPresentationStyle = .fullScreen
+        top.present(player, animated: true)
+    }
+
+    private init(disc: Disc, share: any SMBFiles) {
+        self.disc = disc
+        self.share = share
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    // MARK: - View
+
+    /// Remote presses only arrive at a view that has focus.
+    private final class FocusView: UIView {
+        override var canBecomeFocused: Bool { true }
+    }
+
+    override func loadView() { view = FocusView() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-
         view.layer.addSublayer(playerLayer)
+        view.accessibilityIdentifier = "player"
 
-        // Show loading indicator
-        let spinner = UIActivityIndicatorView(style: .large)
-        spinner.center = view.center
-        spinner.tag = 999
+        for item in [spinner, status] as [UIView] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(item)
+        }
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            status.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            status.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+        ])
         spinner.startAnimating()
-        view.addSubview(spinner)
 
-        startPlayback()
+        for direction in [UISwipeGestureRecognizer.Direction.up, .down, .left, .right] {
+            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swiped))
+            swipe.direction = direction
+            view.addGestureRecognizer(swipe)
+        }
+        // tvOS closes the player on Back unless a gesture takes the press.
+        let back = UITapGestureRecognizer(target: self, action: #selector(back))
+        back.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
+        view.addGestureRecognizer(back)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(pause), name: UIApplication.willResignActiveNotification, object: nil)
+        play()
     }
 
     override func viewDidLayoutSubviews() {
@@ -46,150 +102,224 @@ final class PlayerViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         // The display link keeps its target, so it is stopped in viewDidDisappear.
-        let link = CADisplayLink(target: self, selector: #selector(updateOverlay))
+        let link = CADisplayLink(target: self, selector: #selector(refresh))
         link.add(to: .main, forMode: .common)
         displayLink = link
-    }
-
-    @objc private func updateOverlay() {
-        playerLayer.update(selectedButton: session?.selectedButton ?? 0)
-    }
-
-    private func startPlayback() {
-        playbackTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                log.info("Starting playback for \(self.source.path)")
-
-                // Build the data source from SMB
-                let dataSource = try await self.createDataSource()
-                log.info("Data source created")
-
-                // Create navigator and decoder
-                let navigator: any DVDNavigatorProtocol
-                let decoder: any DVDDecoderProtocol
-
-                if source.kind == .videoTSDirectory {
-                    log.info("Creating SMBDVDFileProvider for VIDEO_TS directory")
-                    let fileProvider = SMBDVDFileProvider(
-                        client: try await SMBClientFactory.createClient(
-                            host: source.host, share: source.share,
-                            username: source.user ?? "guest", password: source.password ?? ""),
-                        basePath: source.path)
-                    log.info("Creating NativeDVDNavigator...")
-                    navigator = try await NativeDVDNavigator(provider: fileProvider)
-                    log.info("NativeDVDNavigator created successfully")
-                    #if HAS_DVD_BRIDGES
-                    decoder = try LiveDVDDecoder()
-                    log.info("Using LiveDVDDecoder (FFmpeg)")
-                    #else
-                    decoder = DVDDecoder()
-                    log.info("Using stub DVDDecoder (no FFmpeg)")
-                    #endif
-                } else {
-                    #if HAS_DVD_BRIDGES
-                    navigator = try LiveDVDNavigator(dataSource: dataSource)
-                    decoder = try LiveDVDDecoder()
-                    #else
-                    navigator = StubPlaybackNavigator()
-                    decoder = DVDDecoder()
-                    #endif
-                }
-
-                let session = PlaybackSession(navigator: navigator, decoder: decoder, output: output)
-                session.delegate = self
-                self.session = session
-
-                await MainActor.run {
-                    self.view.viewWithTag(999)?.removeFromSuperview()
-                }
-
-                log.info("Starting PlaybackSession...")
-                try await session.start()
-                log.info("PlaybackSession.start() returned normally")
-            } catch {
-                log.error("Playback failed: \(error)")
-                await MainActor.run {
-                    self.showError("Playback failed: \(error)")
-                }
-            }
-        }
-    }
-
-    private func createDataSource() async throws -> any SeekableDataSource {
-        let client = try await SMBClientFactory.createClient(
-            host: source.host,
-            share: source.share,
-            username: source.user ?? "guest",
-            password: source.password ?? ""
-        )
-
-        switch source.kind {
-        case .iso:
-            return SMBDataSource(client: client, path: source.path)
-        case .videoTSDirectory:
-            let catalog = try await VideoTSCatalog.fromSMBDirectory(
-                client: client, path: source.path)
-            let files = catalog.allFilesSorted.map { (name: $0.name, size: $0.size) }
-            return VideoTSVirtualISO(
-                client: client, basePath: source.path, files: files)
-        }
-    }
-
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        for press in presses {
-            switch press.type {
-            case .upArrow:    handleCommand(.up)
-            case .downArrow:  handleCommand(.down)
-            case .leftArrow:  handleCommand(.left)
-            case .rightArrow: handleCommand(.right)
-            case .select:     handleCommand(.select)
-            case .menu:       handleCommand(.menu)
-            case .playPause:  session.map { $0.setPaused(!$0.isPaused) }
-            default: super.pressesBegan(presses, with: event)
-            }
-        }
-    }
-
-    private func handleCommand(_ cmd: DVDRemoteCommand) {
-        Task {
-            try? await session?.handleRemoteCommand(cmd)
-        }
-    }
-
-    private func showError(_ message: String) {
-        let label = UILabel()
-        label.text = message
-        label.textColor = .white
-        label.textAlignment = .center
-        label.numberOfLines = 0
-        label.frame = view.bounds.insetBy(dx: 40, dy: 40)
-        label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(label)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         displayLink?.invalidate()
         displayLink = nil
-        playbackTask?.cancel()
+        playback?.cancel()
         session?.stop()
+        UIApplication.shared.isIdleTimerDisabled = false
     }
-}
 
-extension PlayerViewController: PlaybackSessionDelegate {
-    func playbackSessionDidStop(_ session: PlaybackSession) async {
-        log.info("PlaybackSession stopped — popping view controller")
-        await MainActor.run {
-            _ = navigationController?.popViewController(animated: true)
+    @objc private func refresh() {
+        playerLayer.update(selectedButton: session?.selectedButton ?? 0)
+        if output.time > 0, spinner.isAnimating { spinner.stopAnimating() }
+        let isPlaying = session != nil && session?.isPaused == false
+        // The screen saver may start while a disc is paused.
+        if UIApplication.shared.isIdleTimerDisabled != isPlaying { UIApplication.shared.isIdleTimerDisabled = isPlaying }
+    }
+
+    // MARK: - Playback
+
+    private func play() {
+        let disc = disc, share = share, output = output
+        playback = Task { [weak self] in
+            do {
+                let provider = try await share.openDisc(disc.location.path)
+                let navigator = try await NativeDVDNavigator(provider: provider)
+                let channels = try SampleBufferOutput.prepareAudio()
+                log.info("Audio output has \(channels) channels")
+                let session = PlaybackSession(
+                    navigator: navigator, decoder: try LiveDVDDecoder(maxAudioChannels: channels), output: output)
+                guard let self, !Task.isCancelled else { return }
+                self.navigator = navigator
+                self.session = session
+                try await Task.detached(priority: .userInitiated) { try await session.start() }.value
+                self.close()
+            } catch is CancellationError {
+            } catch {
+                log.error("Playback failed: \(error)")
+                self?.show(error)
+            }
         }
     }
+
+    private func show(_ error: any Error) {
+        guard viewIfLoaded?.window != nil else { return }
+        spinner.stopAnimating()
+        let message: String
+        switch error {
+        case ISOImageError.noDVD, DVDDiscLoaderError.vmgNotFound: message = "There is no DVD here."
+        case is DVDDiscLoaderError: message = "The disc information is damaged."
+        case VOBReaderError.sectorNotAvailable: message = "Part of the disc is missing."
+        default: message = error.explanation
+        }
+        let alert = UIAlertController(title: "Cannot Play “\(disc.title)”", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in self?.close() })
+        (presentedViewController ?? self).present(alert, animated: true)
+    }
+
+    private func close() {
+        // From the presenter, so that open options close too.
+        presentingViewController?.dismiss(animated: true)
+    }
+
+    @objc private func pause() { session?.setPaused(true) }
+
+    // MARK: - Remote
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        for press in presses {
+            // Presses that the options do not use come here too.
+            guard presentedViewController == nil || press.type == .playPause else {
+                super.pressesBegan([press], with: event)
+                continue
+            }
+            switch press.type {
+            case .upArrow: move(.up)
+            case .downArrow: move(.down)
+            case .leftArrow: move(.left)
+            case .rightArrow: move(.right)
+            case .playPause: playPause()
+            case .select:
+                selectWasHeld = false
+                perform(#selector(selectHeld), with: nil, afterDelay: 0.6)
+            default: super.pressesBegan([press], with: event)
+            }
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        for press in presses {
+            guard presentedViewController == nil else {
+                super.pressesEnded([press], with: event)
+                continue
+            }
+            switch press.type {
+            case .select:
+                cancelHold()
+                if !selectWasHeld { select() }
+            case .upArrow, .downArrow, .leftArrow, .rightArrow, .playPause: break
+            default: super.pressesEnded([press], with: event)
+            }
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        cancelHold()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func cancelHold() {
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(selectHeld), object: nil)
+    }
+
+    @objc private func selectHeld() {
+        selectWasHeld = true
+        showOptions()
+    }
+
+    /// Swipes move between buttons only. During a film they would be easy to make by accident.
+    @objc private func swiped(_ swipe: UISwipeGestureRecognizer) {
+        guard navigator?.options.hasButtons == true else { return }
+        switch swipe.direction {
+        case .up: move(.up)
+        case .down: move(.down)
+        case .left: move(.left)
+        default: move(.right)
+        }
+    }
+
+    private func move(_ command: DVDRemoteCommand) {
+        guard let options = navigator?.options else { return }
+        if options.hasButtons {
+            send(command)
+        } else if options.isInMenu {
+            return
+        } else if command == .left || command == .right {
+            guard options.chapterCount > 1 else { return }
+            let chapter = min(options.chapterCount, max(1, options.chapter + (command == .right ? 1 : -1)))
+            // The last chapter has no next one, and going there again would start it over.
+            guard command == .left || chapter != options.chapter else { return }
+            send(command == .right ? .nextChapter : .previousChapter)
+            status.show("Chapter \(chapter) of \(options.chapterCount)")
+        } else {
+            showOptions()
+        }
+    }
+
+    private func select() {
+        guard let options = navigator?.options else { return }
+        if options.hasButtons { send(.select) } else if !options.isInMenu { showOptions() }
+    }
+
+    private func playPause() {
+        guard let session, let options = navigator?.options else { return }
+        if options.canResume { return send(.resume) }
+        session.setPaused(!session.isPaused)
+        status.show(session.isPaused ? "Paused" : "Playing", stays: session.isPaused)
+    }
+
+    @objc private func back() {
+        if session?.goBack() != true { close() }
+    }
+
+    private func send(_ command: DVDRemoteCommand) {
+        guard let session else { return }
+        if session.isPaused { status.hide() }
+        Task { try? await session.handleRemoteCommand(command) }
+    }
+
+    private func showOptions() {
+        guard let session, let navigator, presentedViewController == nil else { return }
+        let view = OptionsView(title: disc.title, navigator: navigator, session: session) { [weak self] action in
+            guard let self else { return }
+            if action == .close { return self.close() }
+            self.dismiss(animated: true)
+            if action == .discMenu, !session.goBack() { self.status.show("This disc has no menu") }
+        }
+        let options = UIHostingController(rootView: view)
+        options.view.backgroundColor = .clear
+        options.modalPresentationStyle = .overFullScreen
+        options.modalTransitionStyle = .crossDissolve
+        present(options, animated: true)
+    }
 }
 
-// Stub navigator for builds without CDVDNavBridge
-private final class StubPlaybackNavigator: DVDNavigatorProtocol, @unchecked Sendable {
-    func send(_ command: DVDRemoteCommand) async throws {}
-    func setAngle(_ angle: Int) async throws {}
-    func getAngleInfo() async throws -> (current: Int, total: Int) { (1, 1) }
-    func nextEvent() async throws -> DVDNavigationEvent { .stop }
+/// Short messages in the corner.
+private final class StatusLabel: UIView {
+    private let label = UILabel()
+
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = UIColor(white: 0, alpha: 0.65)
+        layer.cornerRadius = 16
+        alpha = 0
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.textColor = .white
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ text: String, stays: Bool = false) {
+        label.text = text
+        alpha = 1
+        NSObject.cancelPreviousPerformRequests(withTarget: self)
+        if !stays { perform(#selector(hide), with: nil, afterDelay: 2) }
+    }
+
+    @objc func hide() { UIView.animate(withDuration: 0.3) { self.alpha = 0 } }
 }

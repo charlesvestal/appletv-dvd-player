@@ -1,0 +1,15 @@
+{
+  "originHash" : "2822b93c14f4a0eb77d7afcfc604c393c93717314d2d691bb56efb1a66df375e",
+  "pins" : [
+    {
+      "identity" : "amsmb2",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/amosavian/AMSMB2",
+      "state" : {
+        "revision" : "f1ea3b0de86abcbc648a0b6223d6a36569716428",
+        "version" : "3.4.0"
+      }
+    }
+  ],
+  "version" : 3
+}

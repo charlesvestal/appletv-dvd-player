@@ -41,6 +41,7 @@ final class MockTestDecoder: DVDDecoderProtocol, @unchecked Sendable {
     func decodeVideo(_ data: Data, pts: Int64?) throws -> [VideoFrame] { [] }
     func decodeAudio(_ data: Data, pts: Int64?) throws -> [AudioFrame] { [] }
     func finish() throws -> (video: [VideoFrame], audio: [AudioFrame]) { ([], []) }
-    func flushAudio() {}
+    func finishVideo() throws -> [VideoFrame] { [] }
+    func startAudio(_ codec: AudioCodec) throws {}
     func flush() {}
 }

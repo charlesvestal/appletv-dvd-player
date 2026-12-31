@@ -24,6 +24,8 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
     }
     private var loadedSet: VOBSet = .none
     private var reportedJumpCount = 0
+    /// Whether `goBack` opened the menu, and nothing was chosen there yet.
+    private var backOpenedMenu = false
 
     /// - Parameter isWidescreen: Shape of the TV. Discs can ask for it to choose a menu.
     public init(provider: DVDFileProvider, isWidescreen: Bool = true) async throws {
@@ -76,11 +78,59 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
             case .down: vm.moveHighlight(.down)
             case .left: vm.moveHighlight(.left)
             case .right: vm.moveHighlight(.right)
-            case .select: vm.activateButton()
+            case .select:
+                backOpenedMenu = false
+                vm.activateButton()
             case .menu: if !vm.callMenu() { vm.resume() }
+            case .resume: vm.resume()
+            case .nextChapter: vm.playChapter(vm.chapter + 1)
+            case .previousChapter: vm.playChapter(max(1, vm.chapter - 1))
             }
         }
     }
+
+    /// Go from the film to the disc's menu, and from another menu to the root menu.
+    /// Returns false if there is nowhere to go, so the player should close.
+    public func goBack() -> Bool {
+        lock.withLock {
+            // Some root menus are several program chains, so the disc cannot always tell
+            // that its root menu is open.
+            if vm.isInMenu, backOpenedMenu { return false }
+            backOpenedMenu = vm.callMenu()
+            return backOpenedMenu
+        }
+    }
+
+    public var options: DiscOptions {
+        lock.withLock {
+            let vts = vm.currentVTSIndex.map { discInfo.vtsList[$0] }
+            func item<T>(_ list: [T]?, _ index: Int) -> T? {
+                guard let list, list.indices.contains(index) else { return nil }
+                return list[index]
+            }
+            var result = DiscOptions()
+            result.isInMenu = vm.isInMenu
+            result.hasButtons = vm.highlights != nil
+            result.canResume = vm.isInMenu && vm.canResume
+            guard vm.domain == .title else { return result }
+            result.audioTracks = vm.audioTracks.map { .init(audio: $0, attributes: item(vts?.audioAttributes, $0)) }.numbered()
+            result.audioTrack = vm.selectedAudioTrack
+            result.subtitleTracks = vm.subtitleTracks.map { .init(subtitles: $0, attributes: item(vts?.subpictureAttributes, $0)) }.numbered()
+            result.subtitleTrack = vm.selectedSubtitleTrack
+            result.angle = max(1, vm.registers.angle)
+            result.angleCount = angleTotal
+            result.chapter = vm.chapter
+            result.chapterCount = vm.chapterCount
+            return result
+        }
+    }
+
+    public func playChapter(_ number: Int) { lock.withLock { _ = vm.playChapter(number) } }
+
+    public func selectAudioTrack(_ number: Int) { lock.withLock { vm.selectAudioTrack(number) } }
+
+    /// Nil turns subtitles off.
+    public func selectSubtitleTrack(_ number: Int?) { lock.withLock { vm.selectSubtitleTrack(number) } }
 
     /// Play a title directly. Returns false if it does not exist.
     @discardableResult

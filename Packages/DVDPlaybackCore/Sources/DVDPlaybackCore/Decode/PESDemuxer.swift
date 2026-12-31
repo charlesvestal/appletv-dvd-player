@@ -18,7 +18,8 @@ struct PESDemuxer {
 
     /// Demux a single 2048-byte VOB sector.
     /// Returns extracted video ES payload and/or audio ES payload.
-    /// Only the audio track with substream ID `audioStreamID` is returned (AC3 is 0x80-0x87).
+    /// Only the audio track `audioStreamID` is returned. AC3 is 0x80-0x87, DTS 0x88-0x8F, LPCM
+    /// 0xA0-0xA7 (with its 3-byte header) and MPEG 0xC0-0xC7.
     static func demux(sector: Data, audioStreamID: UInt8 = 0x80, subpictureStreamID: UInt8? = nil) -> DemuxResult {
         var result = DemuxResult()
         let count = sector.count
@@ -68,8 +69,16 @@ struct PESDemuxer {
                     result.videoData = (result.videoData ?? Data()) + payload
                     if result.videoPTS == nil { result.videoPTS = pts }
                 }
+            } else if streamID == audioStreamID, streamID >= 0xC0, streamID <= 0xDF {
+                // ── MPEG audio stream ──
+                let (payload, pts) = extractPESPayload(
+                    from: sector, pesDataStart: pesStart, pesDataEnd: pesEnd)
+                if let payload, !payload.isEmpty {
+                    result.audioData = (result.audioData ?? Data()) + payload
+                    if result.audioPTS == nil { result.audioPTS = pts }
+                }
             } else if streamID == 0xBD {
-                // ── Private stream 1 (AC3 / DTS audio) ──
+                // ── Private stream 1 (AC3, DTS and LPCM audio, subpictures) ──
                 let (payload, pts) = extractPrivateStream1(
                     from: sector, pesDataStart: pesStart, pesDataEnd: pesEnd,
                     audioStreamID: audioStreamID)
@@ -159,8 +168,7 @@ struct PESDemuxer {
 
         let subStreamID = data[base + payloadStart]
 
-        if subStreamID == audioStreamID, subStreamID >= 0x80, subStreamID <= 0x8F {
-            // AC3 (0x80-0x87) or DTS (0x88-0x8F)
+        if subStreamID == audioStreamID, subStreamID >= 0x80, subStreamID <= 0xA7 {
             // Skip: subStreamID (1) + frame-headers count (1) +
             //        first-access-unit pointer (2) = 4 bytes
             let audioStart = payloadStart + 4
@@ -170,7 +178,6 @@ struct PESDemuxer {
             return (payload, pts)
         }
 
-        // LPCM (0xA0-0xA7) or subtitle (0x20-0x3F) — not handled here.
         return (nil, nil)
     }
 

@@ -74,9 +74,11 @@ extension AudioFrame {
             mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
             mBytesPerPacket: UInt32(frameSize), mFramesPerPacket: 1, mBytesPerFrame: UInt32(frameSize),
             mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = channels == 6 ? kAudioChannelLayoutTag_MPEG_5_1_A : kAudioChannelLayoutTag_Stereo
         var format: CMAudioFormatDescription?
         try CoreMediaError.check(CMAudioFormatDescriptionCreate(
-            allocator: nil, asbd: &description, layoutSize: 0, layout: nil,
+            allocator: nil, asbd: &description, layoutSize: MemoryLayout<AudioChannelLayout>.size, layout: &layout,
             magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format))
 
         var block: CMBlockBuffer?

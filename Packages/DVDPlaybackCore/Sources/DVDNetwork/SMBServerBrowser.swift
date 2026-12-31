@@ -34,7 +34,10 @@ public final class SMBServerBrowser: ObservableObject {
     public init(transport: BrowserTransport) {
         self.transport = transport
         transport.onServerFound = { [weak self] server in
-            self?.discoveredServers.append(server)
+            guard let self else { return }
+            // A server can appear on several network interfaces.
+            self.discoveredServers.removeAll { $0.id == server.id }
+            self.discoveredServers.append(server)
         }
         transport.onServerLost = { [weak self] serverId in
             self?.discoveredServers.removeAll { $0.id == serverId }
@@ -103,8 +106,12 @@ public final class NWBrowserTransport: BrowserTransport, @unchecked Sendable {
     }
 
     private func handleResultAdded(_ result: NWBrowser.Result) {
-        guard case let .service(name, _, _, _) = result.endpoint else { return }
-        resolveService(result: result, name: name)
+        guard case let .service(name, type, domain, _) = result.endpoint else { return }
+        // The host name stays the same when the address of the server changes.
+        Self.resolve(name: name, type: type, domain: domain, queue: queue) { [weak self] host in
+            let server = SMBServer(id: name, name: name, host: host ?? "\(name).local")
+            DispatchQueue.main.async { self?.onServerFound?(server) }
+        }
     }
 
     private func handleResultRemoved(_ result: NWBrowser.Result) {
@@ -114,42 +121,34 @@ public final class NWBrowserTransport: BrowserTransport, @unchecked Sendable {
         }
     }
 
-    private func resolveService(result: NWBrowser.Result, name: String) {
-        let connection = NWConnection(to: result.endpoint, using: .tcp)
-        connection.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready:
-                if let endpoint = connection.currentPath?.remoteEndpoint,
-                   case let .hostPort(host, _) = endpoint {
-                    let hostString: String
-                    switch host {
-                    case .name(let hostname, _):
-                        hostString = hostname
-                    case .ipv4(let addr):
-                        hostString = "\(addr)"
-                    case .ipv6(let addr):
-                        hostString = "\(addr)"
-                    @unknown default:
-                        hostString = name
-                    }
-                    let server = SMBServer(id: name, name: name, host: hostString)
-                    DispatchQueue.main.async {
-                        self?.onServerFound?(server)
-                    }
-                }
-                connection.cancel()
-            case .failed:
-                // Fall back to using the service name as host
-                let server = SMBServer(id: name, name: name, host: "\(name).local")
-                DispatchQueue.main.async { [weak self] in
-                    self?.onServerFound?(server)
-                }
-                connection.cancel()
-            default:
-                break
+    /// Find the host name of a service. Calls back once, with nil if there is no answer.
+    private static func resolve(name: String, type: String, domain: String, queue: DispatchQueue,
+                                completion: @escaping @Sendable (String?) -> Void) {
+        final class Request {
+            var service: DNSServiceRef?
+            var completion: ((String?) -> Void)?
+            func finish(_ host: String?) {
+                completion?(host)
+                completion = nil
+                if let service { DNSServiceRefDeallocate(service) }
+                service = nil
             }
         }
-        connection.start(queue: queue)
+        let request = Request()
+        request.completion = completion
+        let callback: DNSServiceResolveReply = { _, _, _, error, _, host, _, _, _, context in
+            guard let context else { return }
+            var name = error == kDNSServiceErr_NoError ? host.map { String(cString: $0) } : nil
+            if name?.hasSuffix(".") == true { name?.removeLast() }
+            Unmanaged<Request>.fromOpaque(context).takeUnretainedValue().finish(name)
+        }
+        let error = DNSServiceResolve(&request.service, 0, 0, name, type, domain, callback,
+                                      Unmanaged.passUnretained(request).toOpaque())
+        guard error == kDNSServiceErr_NoError, let service = request.service else { return request.finish(nil) }
+        DNSServiceSetDispatchQueue(service, queue)
+        // This also keeps the request alive until the callback cannot come any more.
+        nonisolated(unsafe) let pending = request
+        queue.asyncAfter(deadline: .now() + 5) { pending.finish(nil) }
     }
 }
 #endif

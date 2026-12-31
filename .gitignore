@@ -15,3 +15,6 @@ sample-generator/output/
 Packages/*/build/
 xcuserdata/
 .serena/
+
+# Login for tools/run-on-apple-tv.sh
+.nas.env

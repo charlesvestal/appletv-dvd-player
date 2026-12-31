@@ -141,6 +141,8 @@ public struct AudioAttributes: Sendable, Equatable {
     public let channels: UInt8
     public let sampleRate: UInt32
     public let languageCode: String
+    /// Kind of track. 3 and 4 are commentary, 2 is for the visually impaired.
+    public let codeExtension: UInt8
 
     public enum AudioCodingMode: UInt8, Sendable, Equatable {
         case ac3 = 0
@@ -167,13 +169,16 @@ public struct AudioAttributes: Sendable, Equatable {
             languageCode = "  "
         }
 
-        // Skip remaining bytes (language extension, code extension, etc.)
-        try reader.skip(4)
+        try reader.skip(1) // language extension
+        codeExtension = try reader.readUInt8()
+        try reader.skip(2)
 
         channels = (b1 & 0x07) + 1
     }
 
-    public init(codingMode: AudioCodingMode, channels: UInt8, sampleRate: UInt32, languageCode: String) {
+    public init(codingMode: AudioCodingMode, channels: UInt8, sampleRate: UInt32, languageCode: String,
+                codeExtension: UInt8 = 0) {
+        self.codeExtension = codeExtension
         self.codingMode = codingMode
         self.channels = channels
         self.sampleRate = sampleRate
@@ -186,6 +191,8 @@ public struct AudioAttributes: Sendable, Equatable {
 public struct SubpictureAttributes: Sendable, Equatable {
     public let codingMode: SubpictureCodingMode
     public let languageCode: String
+    /// Kind of subtitles. 5 to 7 are captions, 9 is forced, 13 to 15 are commentary.
+    public let codeExtension: UInt8
 
     public enum SubpictureCodingMode: UInt8, Sendable, Equatable {
         case rle = 0
@@ -205,10 +212,12 @@ public struct SubpictureAttributes: Sendable, Equatable {
             languageCode = "  "
         }
 
-        try reader.skip(2) // code extension + padding
+        try reader.skip(1) // language extension
+        codeExtension = try reader.readUInt8()
     }
 
-    public init(codingMode: SubpictureCodingMode, languageCode: String) {
+    public init(codingMode: SubpictureCodingMode, languageCode: String, codeExtension: UInt8 = 0) {
+        self.codeExtension = codeExtension
         self.codingMode = codingMode
         self.languageCode = languageCode
     }

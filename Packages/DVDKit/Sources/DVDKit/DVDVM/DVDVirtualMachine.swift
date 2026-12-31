@@ -365,6 +365,24 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         return true
     }
 
+    public var chapter: Int { Int(registers.getSPRM(7)) }
+
+    /// Number of chapters in the current title. 0 in menus.
+    public var chapterCount: Int {
+        guard domain == .title, let titles = currentVTS?.partOfTitleSearchTable else { return 0 }
+        let title = Int(registers.getSPRM(5)) - 1
+        return titles.indices.contains(title) ? titles[title].count : 0
+    }
+
+    /// Go to a chapter of the current title. Returns false if it does not exist.
+    @discardableResult
+    public func playChapter(_ number: Int) -> Bool {
+        guard domain == .title, jump(toVTSTitle: Int(registers.getSPRM(5)), chapter: number) else { return false }
+        ignoresPreCommandJumps = true
+        userJumpCount += 1
+        return true
+    }
+
     /// Return from a menu to the title it was called from.
     @discardableResult
     public func resume() -> Bool {
@@ -635,6 +653,42 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         }
         return domain == .title ? nil : 0
     }
+
+    /// Logical numbers of the audio tracks in the current title.
+    public var audioTracks: [Int] { currentPGC.audioStreamControl.indices.filter { currentPGC.audioStreamControl[$0] & 0x8000 != 0 } }
+
+    /// Logical number of the audio track that plays.
+    public var selectedAudioTrack: Int? {
+        let selected = Int(registers.getSPRM(1))
+        return audioTracks.contains(selected) ? selected : audioTracks.first
+    }
+
+    public func selectAudioTrack(_ number: Int) {
+        if audioTracks.contains(number) { registers.setSPRM(1, value: UInt16(number)) }
+    }
+
+    /// Logical numbers of the subtitle tracks in the current title.
+    public var subtitleTracks: [Int] {
+        currentPGC.subpictureStreamControl.indices.filter { currentPGC.subpictureStreamControl[$0] & 0x8000_0000 != 0 }
+    }
+
+    /// Logical number of the subtitles that are shown, or nil if they are off.
+    public var selectedSubtitleTrack: Int? {
+        let register = registers.getSPRM(2)
+        return register & 0x40 != 0 && subtitleTracks.contains(Int(register & 0x3F)) ? Int(register & 0x3F) : nil
+    }
+
+    /// Show subtitles, or turn them off with nil. Forced ones still appear.
+    public func selectSubtitleTrack(_ number: Int?) {
+        if let number {
+            if subtitleTracks.contains(number) { registers.setSPRM(2, value: 0x40 | UInt16(number)) }
+        } else {
+            registers.setSPRM(2, value: registers.getSPRM(2) & ~0x40)
+        }
+    }
+
+    /// Physical number of a logical audio track.
+    public func audioStreamNumber(ofTrack number: Int) -> Int { Int(currentPGC.audioStreamControl[number] >> 8) & 0x07 }
 
     /// Whether to show all subpictures, or only forced ones.
     public var showsSubtitles: Bool { domain != .title || registers.getSPRM(2) & 0x40 != 0 }

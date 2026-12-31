@@ -6,25 +6,20 @@ let package = Package(
     platforms: [.tvOS(.v18), .macOS(.v14)],
     products: [
         .library(name: "DVDPlaybackCore", targets: ["DVDPlaybackCore"]),
+        .library(name: "DVDNetwork", targets: ["DVDNetwork"]),
     ],
     dependencies: [
         .package(path: "../DVDKit"),
         .package(path: "../DVDBridges"),
+        .package(url: "https://github.com/amosavian/AMSMB2", from: "3.4.0"),
     ],
     targets: [
         .target(
             name: "DVDPlaybackCore",
-            dependencies: [
-                "DVDKit",
-                .product(name: "CFFmpegBridge", package: "DVDBridges",
-                         condition: .when(platforms: [.macOS])),
-            ],
-            path: "Sources/DVDPlaybackCore",
-            swiftSettings: [.define("HAS_FFMPEG_BRIDGE", .when(platforms: [.macOS]))]
+            dependencies: ["DVDKit", .product(name: "CFFmpegBridge", package: "DVDBridges")]
         ),
-        .testTarget(
-            name: "DVDPlaybackCoreTests",
-            dependencies: ["DVDPlaybackCore"]
-        ),
+        // Reads discs from SMB shares.
+        .target(name: "DVDNetwork", dependencies: ["DVDPlaybackCore", "DVDKit", "AMSMB2"]),
+        .testTarget(name: "DVDPlaybackCoreTests", dependencies: ["DVDPlaybackCore", "DVDNetwork"]),
     ]
 )

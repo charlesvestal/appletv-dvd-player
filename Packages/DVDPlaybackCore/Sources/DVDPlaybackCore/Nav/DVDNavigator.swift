@@ -2,18 +2,12 @@ import DVDKit
 import Foundation
 
 public enum DVDRemoteCommand: Equatable, Sendable {
-    case up, down, left, right, select, menu
-
-    public var dvdnavAction: String {
-        switch self {
-        case .up: return "upper_button_select"
-        case .down: return "lower_button_select"
-        case .left: return "left_button_select"
-        case .right: return "right_button_select"
-        case .select: return "button_activate"
-        case .menu: return "menu_call"
-        }
-    }
+    case up, down, left, right, select
+    /// Open the disc's menu, or return to the film if it is open.
+    case menu
+    /// Return from a menu to the film.
+    case resume
+    case nextChapter, previousChapter
 }
 
 public protocol DVDNavigatorProtocol: Sendable {

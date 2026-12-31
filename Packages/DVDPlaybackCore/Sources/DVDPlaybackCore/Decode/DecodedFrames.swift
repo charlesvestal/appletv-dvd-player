@@ -26,7 +26,8 @@ public struct VideoFrame: Sendable {
 }
 
 public struct AudioFrame: Sendable {
-    /// Interleaved 32-bit float samples.
+    /// Interleaved 32-bit float samples. Six channels are left, right, centre, LFE, left surround,
+    /// right surround.
     public let samples: Data
     public let sampleRate: Int
     public let channels: Int
@@ -45,13 +46,29 @@ public struct AudioFrame: Sendable {
     }
 }
 
+public enum AudioCodec: Sendable, Equatable {
+    case ac3, dts, mpeg, lpcm
+
+    /// Codec of a DVD audio stream, from the ID that `PESDemuxer` uses.
+    public init(streamID: UInt8) {
+        switch streamID {
+        case 0x88...0x8F: self = .dts
+        case 0xA0...0xA7: self = .lpcm
+        case 0xC0...0xDF: self = .mpeg
+        default: self = .ac3
+        }
+    }
+}
+
 public protocol DVDDecoderProtocol: Sendable {
     /// Decode a chunk of elementary stream data. One chunk can complete any number of frames.
     func decodeVideo(_ data: Data, pts: Int64?) throws -> [VideoFrame]
     func decodeAudio(_ data: Data, pts: Int64?) throws -> [AudioFrame]
     /// Return the frames still buffered at the end of the stream, then reset.
     func finish() throws -> (video: [VideoFrame], audio: [AudioFrame])
-    /// Drop buffered audio. Call when the audio track changes.
-    func flushAudio()
+    /// Same, for the pictures only. The sound continues.
+    func finishVideo() throws -> [VideoFrame]
+    /// Drop buffered audio and expect this codec from now on. Call when the audio track changes.
+    func startAudio(_ codec: AudioCodec) throws
     func flush()
 }

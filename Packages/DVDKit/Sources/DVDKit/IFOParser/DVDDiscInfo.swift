@@ -40,36 +40,45 @@ public enum DVDDiscLoaderError: Error {
 public enum DVDDiscLoader {
 
     public static func load(provider: DVDFileProvider) async throws -> DVDDiscInfo {
-        // 1. Read and parse VIDEO_TS.IFO
-        let vmgData: Data
-        do {
-            let vmgSize = try await provider.fileSize(name: "VIDEO_TS.IFO")
-            vmgData = try await provider.readFile(name: "VIDEO_TS.IFO", offset: 0, length: Int(vmgSize))
-        } catch {
-            throw DVDDiscLoaderError.vmgNotFound
-        }
-
         let vmg: VMGInfo
         do {
-            vmg = try VMGParser.parse(data: vmgData)
+            vmg = try await read("VIDEO_TS", provider: provider, parse: VMGParser.parse)
+        } catch let error as DVDDiscLoaderError {
+            throw error
         } catch {
             throw DVDDiscLoaderError.vmgParseFailed(error)
         }
 
-        // 2. Read and parse each VTS IFO
         var vtsList: [VTSInfo] = []
-        for vtsNum in 1...Int(vmg.numberOfVTS) {
-            let filename = String(format: "VTS_%02d_0.IFO", vtsNum)
+        for number in 0..<Int(vmg.numberOfVTS) {
             do {
-                let vtsSize = try await provider.fileSize(name: filename)
-                let vtsData = try await provider.readFile(name: filename, offset: 0, length: Int(vtsSize))
-                let vtsInfo = try VTSParser.parse(data: vtsData, vtsNumber: vtsNum)
-                vtsList.append(vtsInfo)
+                vtsList.append(try await read(String(format: "VTS_%02d_0", number + 1), provider: provider) {
+                    try VTSParser.parse(data: $0, vtsNumber: number + 1)
+                })
             } catch {
-                throw DVDDiscLoaderError.vtsParseFailed(vtsNumber: vtsNum, error)
+                throw DVDDiscLoaderError.vtsParseFailed(vtsNumber: number + 1, error)
             }
         }
-
         return DVDDiscInfo(vmg: vmg, vtsList: vtsList)
+    }
+
+    /// Read an IFO file, or its backup (BUP) if the file is missing or damaged.
+    private static func read<Info>(_ name: String, provider: DVDFileProvider,
+                                   parse: (Data) throws -> Info) async throws -> Info {
+        func load(_ file: String) async throws -> Data {
+            let size: UInt64
+            do {
+                size = try await provider.fileSize(name: file)
+            } catch {
+                throw name == "VIDEO_TS" ? DVDDiscLoaderError.vmgNotFound : error
+            }
+            return try await provider.readFile(name: file, offset: 0, length: Int(size))
+        }
+        do {
+            return try parse(try await load(name + ".IFO"))
+        } catch {
+            guard let backup = try? await load(name + ".BUP"), let info = try? parse(backup) else { throw error }
+            return info
+        }
     }
 }

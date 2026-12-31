@@ -35,6 +35,10 @@ public final class PlaybackSession: @unchecked Sendable {
     private var stillStart: Int64?
     private var audioStreamID: UInt8?
     private var subpicture = SubpictureDecoder()
+    /// Whether the decoder may hold pictures, and whether the current VOBU has any.
+    private var decoderHasVideo = false
+    private var vobuHasVideo = false
+    private var pictureShown = false
     private var subpictureStream: SubpictureStream?
 
     public init(navigator: any DVDNavigatorProtocol, decoder: any DVDDecoderProtocol,
@@ -48,6 +52,18 @@ public final class PlaybackSession: @unchecked Sendable {
 
     public func handleRemoteCommand(_ command: DVDRemoteCommand) async throws {
         try await navigator.send(command)
+        state.withLock { $0.commandCount += 1 }
+    }
+
+    /// Go from the film to the disc's menu. Returns false if the player should close instead.
+    public func goBack() -> Bool {
+        guard let navigator = navigator as? NativeDVDNavigator, navigator.goBack() else { return false }
+        state.withLock { $0.commandCount += 1 }
+        return true
+    }
+
+    public func playChapter(_ number: Int) {
+        (navigator as? NativeDVDNavigator)?.playChapter(number)
         state.withLock { $0.commandCount += 1 }
     }
 
@@ -118,6 +134,8 @@ public final class PlaybackSession: @unchecked Sendable {
     /// The user jumped somewhere. Drop what is queued so the new place appears at once.
     private func jump() {
         decoder.flush()
+        decoderHasVideo = false
+        pictureShown = false
         subpicture.reset()
         startTime = output.time
         output.flush(at: startTime)
@@ -133,6 +151,13 @@ public final class PlaybackSession: @unchecked Sendable {
     }
 
     private func beginVOBU() async throws {
+        // A menu can be one picture followed by VOBUs without video. The decoder keeps the last
+        // picture until the next one comes, so ask for it.
+        if decoderHasVideo, !vobuHasVideo {
+            show(try decoder.finishVideo())
+            decoderHasVideo = false
+        }
+        vobuHasVideo = false
         guard let nav = lastBlock().flatMap(NavPack.init) else { return }
         let start = timeline.beginVOBU(start: nav.startPTS, stop: nav.endPTS,
                                        now: clockStarted ? output.time : nil)
@@ -147,7 +172,9 @@ public final class PlaybackSession: @unchecked Sendable {
            time > start, time < timeline.end { highlightTime = time }
         output.enqueue(.highlights(nav.highlights), at: highlightTime)
 
-        if start - startTime >= Self.preroll { startClock() }
+        // Wait for the first picture, but not forever if it is damaged.
+        let queued = start - startTime
+        if queued >= Self.preroll, pictureShown || !decoderHasVideo || queued >= Self.lead * 2 { startClock() }
         if clockStarted { try await wait(until: start - Self.lead) }
     }
 
@@ -187,9 +214,9 @@ public final class PlaybackSession: @unchecked Sendable {
         if let navigator = navigator as? any PlaybackNavigatorProtocol {
             let id = navigator.audioStreamID ?? 0
             if let old = audioStreamID, old != id {
-                decoder.flushAudio()
                 timeline.resetAudio()
             }
+            if audioStreamID != id { try decoder.startAudio(AudioCodec(streamID: id)) }
             audioStreamID = id
             let stream = navigator.subpictureStream
             if stream?.id != subpictureStream?.id { subpicture.reset() }
@@ -198,6 +225,8 @@ public final class PlaybackSession: @unchecked Sendable {
         let packet = PESDemuxer.demux(sector: sector, audioStreamID: audioStreamID ?? 0x80,
                                       subpictureStreamID: subpictureStream?.id)
         if let data = packet.videoData {
+            decoderHasVideo = true
+            vobuHasVideo = true
             show(try decoder.decodeVideo(data, pts: timeline.map(packet.videoPTS)))
         }
         if let data = packet.audioData {
@@ -215,6 +244,7 @@ public final class PlaybackSession: @unchecked Sendable {
     /// Output the frames the decoder still holds, so the last picture before a still appears.
     private func drain() throws {
         let frames = try decoder.finish()
+        decoderHasVideo = false
         show(frames.video)
         play(frames.audio)
     }
@@ -222,6 +252,7 @@ public final class PlaybackSession: @unchecked Sendable {
     private func show(_ frames: [VideoFrame]) {
         for frame in frames {
             if let time = timeline.time(of: frame) { output.enqueue(frame, at: time) }
+            pictureShown = true
         }
     }
 
@@ -235,23 +266,14 @@ public final class PlaybackSession: @unchecked Sendable {
 
     private func lastBlock() -> Data? {
         if let navigator = navigator as? any PlaybackNavigatorProtocol { return navigator.lastBlockData() }
-        #if HAS_DVD_BRIDGES
-        if let navigator = navigator as? LiveDVDNavigator { return navigator.lastBlockData() }
-        #endif
         return nil
     }
 
     private func skipStill() async throws {
         if let navigator = navigator as? any PlaybackNavigatorProtocol { return try await navigator.stillSkip() }
-        #if HAS_DVD_BRIDGES
-        if let navigator = navigator as? LiveDVDNavigator { try navigator.stillSkip() }
-        #endif
     }
 
     private func skipWait() async throws {
         if let navigator = navigator as? any PlaybackNavigatorProtocol { return try await navigator.waitSkip() }
-        #if HAS_DVD_BRIDGES
-        if let navigator = navigator as? LiveDVDNavigator { try navigator.waitSkip() }
-        #endif
     }
 }

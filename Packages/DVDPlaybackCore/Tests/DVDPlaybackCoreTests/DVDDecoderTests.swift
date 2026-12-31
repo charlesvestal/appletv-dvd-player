@@ -17,13 +17,7 @@ final class DVDDecoderTests: XCTestCase {
         XCTAssertEqual(frame.channels, 2)
     }
 
-    func testDecoderConformsToProtocol() {
-        let decoder: any DVDDecoderProtocol = DVDDecoder()
-        XCTAssertNotNil(decoder)
-    }
-
-    func testPlaceholderDecoderReturnsNoFrames() throws {
-        let decoder = DVDDecoder()
-        XCTAssertTrue(try decoder.decodeVideo(Data(count: 100), pts: 0).isEmpty)
+    func testAudioCodecFollowsStreamID() {
+        XCTAssertEqual([0x80, 0x89, 0xA0, 0xC1].map { AudioCodec(streamID: $0) }, [.ac3, .dts, .lpcm, .mpeg])
     }
 }

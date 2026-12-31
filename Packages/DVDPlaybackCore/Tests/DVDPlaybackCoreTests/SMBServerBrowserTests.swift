@@ -1,5 +1,5 @@
 import XCTest
-@testable import DVDPlaybackCore
+@testable import DVDNetwork
 
 final class SMBServerBrowserTests: XCTestCase {
     @MainActor

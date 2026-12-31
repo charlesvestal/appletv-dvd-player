@@ -1,18 +1,16 @@
 import Foundation
 
-#if HAS_DVD_BRIDGES || HAS_FFMPEG_BRIDGE
-#if canImport(CFFmpegBridge)
 import CFFmpegBridge
-#endif
 
 /// DVD decoder backed by FFmpeg.
-/// Decodes MPEG-2 video to NV12 and AC3 audio to interleaved float32 stereo.
+/// Decodes MPEG video to deinterlaced NV12, and AC3, DTS, MPEG and LPCM audio to float32.
 public final class LiveDVDDecoder: DVDDecoderProtocol, @unchecked Sendable {
     private let decoder: OpaquePointer
     private let lock = NSLock()
 
-    public init() throws {
-        guard let dec = cffdecoder_create() else {
+    /// - Parameter maxAudioChannels: 6 or more keeps surround sound. Otherwise it is mixed to stereo.
+    public init(maxAudioChannels: Int = 2) throws {
+        guard let dec = cffdecoder_create(Int32(maxAudioChannels)) else {
             throw DecoderError.initFailed
         }
         self.decoder = dec
@@ -32,12 +30,8 @@ public final class LiveDVDDecoder: DVDDecoderProtocol, @unchecked Sendable {
 
     public func finish() throws -> (video: [VideoFrame], audio: [AudioFrame]) {
         lock.withLock {
+            let video = endVideo()
             var consumed: Int32 = 0
-            _ = cffdecoder_send_video(decoder, nil, 0, noPTS, &consumed)
-            var video = receiveVideo()
-            _ = cffdecoder_end_video(decoder)
-            video += receiveVideo()
-
             _ = cffdecoder_send_audio(decoder, nil, 0, noPTS, &consumed)
             var audio = receiveAudio()
             _ = cffdecoder_end_audio(decoder)
@@ -48,15 +42,37 @@ public final class LiveDVDDecoder: DVDDecoderProtocol, @unchecked Sendable {
         }
     }
 
+    public func finishVideo() throws -> [VideoFrame] {
+        lock.withLock {
+            defer { cffdecoder_flush_video(decoder) }
+            return endVideo()
+        }
+    }
+
     public func flush() {
         lock.withLock { cffdecoder_flush(decoder) }
     }
 
-    public func flushAudio() {
-        lock.withLock { cffdecoder_flush_audio(decoder) }
+    public func startAudio(_ codec: AudioCodec) throws {
+        let value: CFFAudioCodec
+        switch codec {
+        case .ac3: value = CFFAudioCodecAC3
+        case .dts: value = CFFAudioCodecDTS
+        case .mpeg: value = CFFAudioCodecMPEG
+        case .lpcm: value = CFFAudioCodecLPCM
+        }
+        guard lock.withLock({ cffdecoder_start_audio(decoder, value) }) >= 0 else { throw DecoderError.initFailed }
     }
 
     // MARK: - Private (call with the lock held)
+
+    private func endVideo() -> [VideoFrame] {
+        var consumed: Int32 = 0
+        _ = cffdecoder_send_video(decoder, nil, 0, noPTS, &consumed)
+        let video = receiveVideo()
+        _ = cffdecoder_end_video(decoder)
+        return video + receiveVideo()
+    }
 
     private typealias SendFunction =
         (OpaquePointer?, UnsafePointer<UInt8>?, Int32, Int64, UnsafeMutablePointer<Int32>?) -> Int32
@@ -116,7 +132,6 @@ public final class LiveDVDDecoder: DVDDecoderProtocol, @unchecked Sendable {
 
 /// Same value as FFmpeg's AV_NOPTS_VALUE.
 private let noPTS = Int64.min
-#endif
 
 public enum DecoderError: Error {
     case initFailed

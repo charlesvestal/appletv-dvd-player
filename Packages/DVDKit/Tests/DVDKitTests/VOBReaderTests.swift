@@ -79,6 +79,29 @@ struct VOBReaderTests {
         #expect(data[data.startIndex] == 0x42)
     }
 
+    /// Every sector holds its own number, across two files and in any order.
+    @Test("Reads the right sectors across files and jumps")
+    func readsAcrossFiles() async throws {
+        func file(_ sectors: Range<UInt32>) -> Data {
+            var data = Data()
+            for sector in sectors {
+                data += withUnsafeBytes(of: sector.bigEndian) { Data($0) } + Data(count: 2044)
+            }
+            return data
+        }
+        let reader = VOBReader(provider: MockVOBProvider(files: ["A": file(0..<300), "B": file(300..<6000)]))
+        await reader.setFileMap(VOBFileMap(regions: [
+            .init(filename: "A", startSector: 0, sectorCount: 300),
+            .init(filename: "B", startSector: 300, sectorCount: 5700),
+        ]))
+        for sector: UInt32 in Array(250..<800) + [5999, 0, 4200, 255, 256, 299, 300, 511, 512] {
+            let data = try await reader.readSector(sector)
+            #expect(data.count == 2048)
+            #expect(data.prefix(4).reduce(0) { $0 << 8 | UInt32($1) } == sector)
+        }
+        await #expect(throws: VOBReaderError.self) { try await reader.readSector(6000) }
+    }
+
     @Test("Throws when no file map set")
     func noFileMap() async {
         let provider = MockVOBProvider(files: [:])

@@ -22,15 +22,6 @@ final class DVDNavigatorTests: XCTestCase {
         XCTAssertEqual(event, .hopChannel)
     }
 
-    func testRemoteCommandMapping() {
-        XCTAssertEqual(DVDRemoteCommand.up.dvdnavAction, "upper_button_select")
-        XCTAssertEqual(DVDRemoteCommand.down.dvdnavAction, "lower_button_select")
-        XCTAssertEqual(DVDRemoteCommand.left.dvdnavAction, "left_button_select")
-        XCTAssertEqual(DVDRemoteCommand.right.dvdnavAction, "right_button_select")
-        XCTAssertEqual(DVDRemoteCommand.select.dvdnavAction, "button_activate")
-        XCTAssertEqual(DVDRemoteCommand.menu.dvdnavAction, "menu_call")
-    }
-
     func testUnknownRawEventMapsToNop() {
         let event = DVDNavigationEvent.from(rawEvent: 99, length: 0)
         XCTAssertEqual(event, .nop)
