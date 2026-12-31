@@ -56,6 +56,21 @@ public struct NavPack: Sendable, Equatable {
     /// Distance in sectors to the matching VOBU of each angle, for angle changes with a jump.
     public var nonSeamlessAngles: [Int?] = []
     public var highlights: ButtonHighlights?
+    /// Seconds from the start of the cell to this VOBU.
+    public var cellElapsed = 0.0
+    /// VOBUs of the same cell at certain distances in time, for seeking. Seconds and sectors
+    /// are negative before this VOBU.
+    public var searchOffsets: [SearchOffset] = []
+
+    public struct SearchOffset: Sendable, Equatable {
+        public var seconds: Double
+        public var sectors: Int
+
+        public init(seconds: Double, sectors: Int) {
+            self.seconds = seconds
+            self.sectors = sectors
+        }
+    }
 
     public init() {}
 
@@ -100,6 +115,23 @@ public struct NavPack: Sendable, Equatable {
         seamlessAngles = (0..<9).map { angleOffset(dsi + 0xB4 + $0 * 6) }
         let next = Int(u32(dsi + 0xEA + 0x50) & 0x3FFF_FFFF)
         nextVOBU = next == 0 || next == 0x3FFF_FFFF ? nil : next
+
+        func bcd(_ value: Int) -> Double { Double((value >> 4) * 10 + (value & 0x0F)) }
+        let frames = u8(dsi + 0x1F)
+        cellElapsed = bcd(u8(dsi + 0x1C)) * 3600 + bcd(u8(dsi + 0x1D)) * 60 + bcd(u8(dsi + 0x1E))
+            + bcd(frames & 0x3F) / (frames >> 6 == 1 ? 25 : 30)
+
+        // Two tables around the addresses of the next and previous VOBU.
+        let halfSeconds = [240, 120, 60, 20] + (1...15).reversed()
+        func search(_ table: Int, _ list: [Int], sign: Int) -> [SearchOffset] {
+            list.enumerated().compactMap { index, time in
+                let distance = Int(u32(table + index * 4) & 0x3FFF_FFFF)
+                guard distance != 0, distance != 0x3FFF_FFFF else { return nil }
+                return SearchOffset(seconds: Double(sign * time) / 2, sectors: sign * distance)
+            }
+        }
+        searchOffsets = search(dsi + 0xEA + 0x04, halfSeconds, sign: 1)
+            + search(dsi + 0xEA + 0x58, halfSeconds.reversed(), sign: -1)
 
         highlights = Self.parseHighlights(pci + 0x60, u8: u8, u16: u16, u32: u32)
     }

@@ -6,6 +6,7 @@ struct ServersView: View {
     @Environment(Library.self) private var library
     @StateObject private var browser = SMBServerBrowser(transport: NWBrowserTransport())
     @State private var signIn: SignIn?
+    @State private var showsHelp = false
 
     private struct SignIn: Identifiable {
         var id: String { host }
@@ -21,6 +22,16 @@ struct ServersView: View {
         @Bindable var library = library
         NavigationStack(path: $library.path) {
             List {
+                if !library.places.isEmpty {
+                    Section("Continue Watching") {
+                        ForEach(library.places.prefix(5)) { place in
+                            Button { play(place) } label: { Row(place.title, icon: "play.circle", detail: place.progress) }
+                                .contextMenu {
+                                    Button("Remove", role: .destructive) { library.forgetPlace(of: place.location) }
+                                }
+                        }
+                    }
+                }
                 if !library.logins.isEmpty {
                     Section("Servers") {
                         ForEach(library.logins, id: \.host) { login in
@@ -38,12 +49,21 @@ struct ServersView: View {
                     }
                     Button { signIn = SignIn() } label: { Row("Other Server…", icon: "plus") }
                 }
+                Section {
+                    Button { showsHelp = true } label: { Row("Help and Licenses", icon: "questionmark.circle") }
+                }
             }
             .navigationTitle("DVD Player")
             .navigationDestination(for: Location.self) { FolderView(location: $0) }
         }
+        .fullScreenCover(isPresented: $showsHelp) { HelpView() }
         .fullScreenCover(item: $signIn) { SignInView(host: $0.host) }
         .onAppear { browser.startBrowsing() }
+    }
+
+    private func play(_ place: SavedPlace) {
+        guard let share = library.share(for: place.location) else { return }
+        PlayerViewController.present(place.disc, share: share, library: library, asks: false)
     }
 }
 

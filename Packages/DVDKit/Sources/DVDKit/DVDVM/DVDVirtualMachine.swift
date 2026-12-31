@@ -144,6 +144,8 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     public var isStopped: Bool { phase == .stopped }
     public var highlights: ButtonHighlights? { vobu?.nav?.highlights }
     public var canResume: Bool { resumePoint != nil }
+    /// Navigation pack of the VOBU being read.
+    public var currentNav: NavPack? { vobu?.nav }
     /// VOBU being read.
     public var currentVOBUStart: UInt32? { vobu?.start }
 
@@ -422,6 +424,39 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         pressedMenu = nil
         menuWasCalled = true
         awaitsCalledMenu = true
+        return true
+    }
+
+    // MARK: - Seeking
+
+    /// Continue at a VOBU of the current program chain.
+    public func seek(cell index: Int, sector: UInt32) {
+        guard domain == .title, currentPGC.cellPlaybackTable.indices.contains(index) else { return }
+        currentCellIndex = index
+        phase = .cell
+        previousVOBU = nil
+        beginVOBU(sector)
+        updateChapter()
+        userJumpCount += 1
+    }
+
+    /// Continue at a place saved earlier. Returns false if this disc does not have it.
+    public func open(_ bookmark: DVDBookmark) -> Bool {
+        guard discInfo.vtsList.indices.contains(bookmark.vtsIndex),
+              bookmark.gprm.count == registers.gprm.count, bookmark.sprm.count == registers.sprm.count else { return false }
+        let pgcs = discInfo.vtsList[bookmark.vtsIndex].pgcInfoTable
+        guard pgcs.indices.contains(bookmark.pgcIndex),
+              pgcs[bookmark.pgcIndex].cellPlaybackTable.indices.contains(bookmark.cellIndex) else { return false }
+        let cell = pgcs[bookmark.pgcIndex].cellPlaybackTable[bookmark.cellIndex]
+        guard cell.firstVOBUStartSector <= cell.lastVOBUStartSector,
+              (cell.firstVOBUStartSector...cell.lastVOBUStartSector).contains(bookmark.sector) else { return false }
+        registers.gprm = bookmark.gprm
+        registers.sprm = bookmark.sprm
+        let point = ResumePoint(vtsIndex: bookmark.vtsIndex, pgcIndex: bookmark.pgcIndex, cellIndex: bookmark.cellIndex,
+                                sector: bookmark.sector, postCommand: nil, registers: Array(bookmark.sprm[4...8]))
+        guard resume(at: point) else { return false }
+        updateChapter()
+        userJumpCount += 1
         return true
     }
 

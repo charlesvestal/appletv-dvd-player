@@ -25,8 +25,10 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
     private var loadedSet: VOBSet = .none
     private var reportedJumpCount = 0
 
-    /// - Parameter isWidescreen: Shape of the TV. Discs can ask for it to choose a menu.
-    public init(provider: DVDFileProvider, isWidescreen: Bool = true) async throws {
+    /// - Parameters:
+    ///   - isWidescreen: Shape of the TV. Discs can ask for it to choose a menu.
+    ///   - language: Two letters. Discs can ask for it to choose menus, sound and subtitles.
+    public init(provider: DVDFileProvider, isWidescreen: Bool = true, language: String = "en") async throws {
         self.provider = provider
         self.discInfo = try await DVDDiscLoader.load(provider: provider)
         log.info("Disc loaded: \(self.discInfo.vmg.titleSearchPointers.count) titles, \(self.discInfo.vtsList.count) title sets")
@@ -34,6 +36,10 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
         self.vobReader = VOBReader(provider: provider)
         vm.start()
         if isWidescreen { vm.registers.setSPRM(14, value: 0x0C00) }
+        let letters = Array(language.lowercased().utf8)
+        if letters.count == 2 {
+            for register in [0, 16, 18] { vm.registers.setSPRM(register, value: UInt16(letters[0]) << 8 | UInt16(letters[1])) }
+        }
     }
 
     // MARK: - PlaybackNavigatorProtocol
@@ -91,6 +97,65 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
 
     /// Open the disc's own menu. Returns false if it has none.
     public func openDiscMenu() -> Bool { lock.withLock { vm.callMenu() } }
+
+    // MARK: - Seeking
+
+    /// Where the place being read is in the film, and how long the film is, in seconds. Nil in menus.
+    public var position: (elapsed: Double, duration: Double)? { lock.withLock { vm.titlePosition } }
+
+    /// Seconds at which each chapter starts.
+    public var chapterStarts: [Double] { lock.withLock { vm.chapterStarts } }
+
+    /// A place to continue at later. Nil in menus.
+    public var bookmark: DVDBookmark? { lock.withLock { vm.bookmark } }
+
+    /// Continue at a bookmark. Returns false if it does not belong to this disc.
+    public func open(_ bookmark: DVDBookmark) -> Bool { lock.withLock { vm.open(bookmark) } }
+
+    /// Go to a time in the film, in seconds. Returns false if that is not possible here.
+    public func seek(to time: Double) async throws -> Bool {
+        let plan = lock.withLock { () -> (cell: Int, elapsed: Double, sector: UInt32, last: UInt32, set: VOBSet, jumps: Int)? in
+            guard let target = vm.cell(at: time) else { return nil }
+            let cell = vm.currentPGC.cellPlaybackTable[target.index]
+            // Start from the current place if it is in the same cell.
+            let sector = target.index == vm.currentCellIndex ? vm.currentNav?.sector : nil
+            return (target.index, target.elapsed, sector ?? cell.firstVOBUStartSector, cell.lastVOBUStartSector,
+                    currentSet, vm.userJumpCount)
+        }
+        guard let plan, case .title(let vts) = plan.set else { return false }
+        let map = try await VOBFileMap.forTitleVOBs(vtsNumber: vts, provider: provider)
+
+        // Each navigation pack says where to go for steps of up to two minutes.
+        var sector = plan.sector, forwardOnly = false
+        for _ in 0..<200 {
+            guard let place = map.resolve(sector: sector) else { return false }
+            let data = try await provider.readFile(name: place.filename, offset: place.byteOffset, length: 2048)
+            guard let nav = NavPack(data) else { return false }
+            let missing = plan.elapsed - nav.cellElapsed
+            let step: NavPack.SearchOffset?
+            if missing < 0, !forwardOnly {
+                let back = nav.searchOffsets.filter { $0.seconds < 0 }
+                step = back.filter { $0.seconds <= missing }.max { $0.seconds < $1.seconds }
+                    ?? back.min { $0.seconds < $1.seconds }
+                forwardOnly = step.map { $0.seconds <= missing } ?? true
+            } else {
+                forwardOnly = true
+                let ahead = nav.searchOffsets.filter { $0.seconds > 0 }
+                // Some discs leave these empty. Then go one VOBU at a time.
+                step = ahead.isEmpty && missing > 0.5 ? nav.nextVOBU.map { .init(seconds: 0, sectors: $0) }
+                    : ahead.filter { $0.seconds <= missing }.max { $0.seconds < $1.seconds }
+            }
+            guard let step, let next = UInt32(exactly: Int(sector) + step.sectors), next <= plan.last else { break }
+            sector = next
+        }
+        return lock.withLock {
+            // The viewer went somewhere else in the meantime.
+            guard vm.userJumpCount == plan.jumps, currentSet == plan.set,
+                  vm.currentPGC.cellPlaybackTable.indices.contains(plan.cell) else { return false }
+            vm.seek(cell: plan.cell, sector: sector)
+            return true
+        }
+    }
 
     public var options: DiscOptions {
         lock.withLock {

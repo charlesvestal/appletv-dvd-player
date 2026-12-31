@@ -25,6 +25,19 @@ public final class PlaybackSession: @unchecked Sendable {
         var isPaused = false
         /// Goes up with every user command, to end a wait early.
         var commandCount = 0
+        /// Times on the clock, and the place in the film that appears then.
+        var places: [(time: Int64, place: Place)] = []
+        var isStill = false
+        /// The clock time up to which everything is queued. Nil until the clock runs.
+        var queuedUntil: Int64?
+    }
+
+    /// A place in a film, in seconds.
+    public struct Place: Sendable, Equatable {
+        public var elapsed: Double
+        public var duration: Double
+        /// To come back here later.
+        public var bookmark: DVDBookmark?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -74,6 +87,30 @@ public final class PlaybackSession: @unchecked Sendable {
         state.withLock { $0.commandCount += 1 }
     }
 
+    /// Go to a time in the film, in seconds. Returns false if that is not possible here.
+    public func seek(to time: Double) async throws -> Bool {
+        guard let navigator = navigator as? NativeDVDNavigator, try await navigator.seek(to: time) else { return false }
+        state.withLock { $0.commandCount += 1 }
+        return true
+    }
+
+    /// The place on screen. Nil in menus, and for a moment after a jump.
+    public var place: Place? {
+        let now = output.time
+        return state.withLock { state in
+            guard let last = state.places.last(where: { $0.time <= now }) ?? state.places.first else { return nil }
+            var place = last.place
+            place.elapsed = min(place.duration, place.elapsed + Double(max(0, now - last.time)) / 90_000)
+            return place
+        }
+    }
+
+    /// True while the picture stands still because the disc cannot be read in time.
+    public var isWaiting: Bool {
+        let now = output.time
+        return state.withLock { $0.isRunning && !$0.isPaused && !$0.isStill && ($0.queuedUntil.map { $0 < now } ?? true) }
+    }
+
     public func switchAngle(to angle: Int) async throws {
         try await navigator.setAngle(angle)
     }
@@ -110,7 +147,10 @@ public final class PlaybackSession: @unchecked Sendable {
         while state.withLock({ $0.isRunning }) {
             try Task.checkCancellation()
             let event = try await navigator.nextEvent()
-            if case .stillFrame = event {} else { stillStart = nil }
+            if case .stillFrame = event {} else {
+                stillStart = nil
+                state.withLock { $0.isStill = false }
+            }
 
             switch event {
             case .navPacket:
@@ -148,12 +188,17 @@ public final class PlaybackSession: @unchecked Sendable {
         output.flush(at: startTime)
         timeline = PlaybackTimeline(start: startTime)
         clockStarted = false
-        state.withLock { $0.isPaused = false }
+        state.withLock {
+            $0.isPaused = false
+            $0.places = []
+            $0.queuedUntil = nil
+        }
     }
 
     private func startClock() {
         guard !clockStarted else { return }
         clockStarted = true
+        state.withLock { $0.queuedUntil = timeline.end }
         output.setRunning(true)
     }
 
@@ -168,6 +213,16 @@ public final class PlaybackSession: @unchecked Sendable {
         guard let nav = lastBlock().flatMap(NavPack.init) else { return }
         let start = timeline.beginVOBU(start: nav.startPTS, stop: nav.endPTS,
                                        now: clockStarted ? output.time : nil)
+        let position = (navigator as? NativeDVDNavigator).flatMap { navigator in
+            navigator.position.map { Place(elapsed: $0.elapsed, duration: $0.duration, bookmark: navigator.bookmark) }
+        }
+        let now = output.time
+        state.withLock {
+            // Keep the one on screen and those after it.
+            if let current = $0.places.lastIndex(where: { $0.time <= now }) { $0.places.removeFirst(current) }
+            if let position { $0.places.append((start, position)) } else { $0.places = [] }
+            if clockStarted { $0.queuedUntil = timeline.end }
+        }
         if timeline.didRestart {
             // Another recording: what the overlay showed does not belong to it.
             subpicture.reset()
@@ -204,6 +259,7 @@ public final class PlaybackSession: @unchecked Sendable {
             try drain()
             startClock()
             stillStart = max(timeline.end, output.time)
+            state.withLock { $0.isStill = true }
         }
         // 255 means wait for the user.
         let end = seconds == 0xFF ? Int64.max : stillStart! + Int64(seconds) * PlaybackTimeline.second

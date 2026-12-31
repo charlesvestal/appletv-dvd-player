@@ -14,6 +14,8 @@ struct FolderView: View {
     @State private var content = Content.loading
     @State private var opening: SMBItem?
     @State private var problem: String?
+    /// The disc in each folder that has one.
+    @State private var discs: [String: Disc] = [:]
 
     var body: some View {
         Group {
@@ -36,10 +38,11 @@ struct FolderView: View {
                     Button("Reload") { Task { await load() } }
                 }
             case .items(let items):
-                List(items, id: \.name) { item in
+                List(items, id: \.self) { item in
                     Button { open(item) } label: {
                         HStack {
-                            Row(item.name, icon: item.isDirectory ? (location.share == nil ? "externaldrive" : "folder") : "opticaldisc")
+                            Row(discs[item.name] == nil ? item.name : item.name.asTitle, icon: icon(for: item),
+                                detail: (discs[item.name]?.location).flatMap(library.savedPlace)?.progress)
                             Spacer()
                             if opening == item { ProgressView() }
                         }
@@ -57,7 +60,9 @@ struct FolderView: View {
     private func load() async {
         content = .loading
         do {
-            content = .items(try await list(location))
+            let items = try await list(location)
+            content = .items(items)
+            await findDiscs(in: items)
         } catch is CancellationError {
         } catch {
             content = .failed(error.explanation)
@@ -77,11 +82,42 @@ struct FolderView: View {
             }
     }
 
+    private func icon(for item: SMBItem) -> String {
+        if location.share == nil { return "externaldrive" }
+        return item.isDirectory && discs[item.name] == nil ? "folder" : "opticaldisc"
+    }
+
+    /// Mark the folders that are discs. Looks into one after another, to leave the server time.
+    private func findDiscs(in items: [SMBItem]) async {
+        guard location.share != nil else { return }
+        for item in items where discs[item.name] == nil && !Task.isCancelled {
+            discs[item.name] = item.isDirectory ? try? await disc(in: location.appending(item.name)) : disc(at: location.appending(item.name))
+        }
+    }
+
+    /// The disc in a folder, if that is all it is for: a VIDEO_TS folder, or one ISO image.
+    private func disc(in folder: Location) async throws -> Disc? {
+        let items = try await list(folder)
+        if items.contains(where: { $0.isDVDFile || $0.isDirectory && $0.name.uppercased() == "VIDEO_TS" }) { return disc(at: folder) }
+        guard items.count == 1, let image = items.first, !image.isDirectory else { return nil }
+        // The folder often has the better name, but not if it is something like "Disc 1".
+        let title = folder.title.count > image.name.asTitle.count ? folder.title : image.name
+        return Disc(location: folder.appending(image.name), title: title.asTitle)
+    }
+
+    private func disc(at location: Location) -> Disc {
+        // VIDEO_TS says nothing. Use the name of the folder around it.
+        let names = location.path.split(separator: "/").map(String.init)
+        let title = names.last { !["VIDEO_TS", "VIDEO_TS.IFO"].contains($0.uppercased()) } ?? location.title
+        return Disc(location: location, title: title.asTitle)
+    }
+
     private func open(_ item: SMBItem) {
         guard opening == nil else { return }
+        if let disc = discs[item.name] { return play(disc) }
         let target = location.appending(item.name)
         guard item.isDirectory, target.share != nil, !target.path.isEmpty else {
-            if item.isDirectory { library.path.append(target) } else { play(target) }
+            if item.isDirectory { library.path.append(target) } else { play(disc(at: target)) }
             return
         }
         // Look inside first. A folder with a disc plays at once.
@@ -89,20 +125,16 @@ struct FolderView: View {
         Task {
             defer { opening = nil }
             do {
-                let isDisc = try await list(target).contains { $0.isDVDFile || $0.isDirectory && $0.name.uppercased() == "VIDEO_TS" }
-                if isDisc { play(target) } else { library.path.append(target) }
+                if let disc = try await disc(in: target) { play(disc) } else { library.path.append(target) }
             } catch {
                 problem = error.explanation
             }
         }
     }
 
-    private func play(_ location: Location) {
-        guard let share = library.share(for: location) else { return }
-        // VIDEO_TS says nothing. Use the name of the folder around it.
-        let names = location.path.split(separator: "/").map(String.init)
-        let title = names.last { !["VIDEO_TS", "VIDEO_TS.IFO"].contains($0.uppercased()) } ?? location.title
-        PlayerViewController.present(Disc(location: location, title: title), share: share)
+    private func play(_ disc: Disc) {
+        guard let share = library.share(for: disc.location) else { return }
+        PlayerViewController.present(disc, share: share, library: library)
     }
 }
 
@@ -110,17 +142,30 @@ struct FolderView: View {
 struct Row: View {
     let title: String
     let icon: String
+    let detail: String?
 
-    init(_ title: String, icon: String) {
+    init(_ title: String, icon: String, detail: String? = nil) {
         self.title = title
         self.icon = icon
+        self.detail = detail
     }
 
     var body: some View {
         HStack(spacing: 24) {
             Image(systemName: icon).frame(width: 50)
             Text(title)
+            if let detail {
+                Spacer()
+                Text(detail).font(.caption).monospacedDigit().opacity(0.6)
+            }
         }
+    }
+}
+
+private extension String {
+    /// Without the ending of an image, and with spaces for underscores.
+    var asTitle: String {
+        (lowercased().hasSuffix(".iso") ? String(dropLast(4)) : self).replacingOccurrences(of: "_", with: " ")
     }
 }
 

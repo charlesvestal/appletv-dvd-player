@@ -5,6 +5,8 @@
 <dict>
     <key>CFBundleIdentifier</key>
     <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleDisplayName</key>
+    <string>DVD Player</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleName</key>
@@ -22,6 +24,6 @@
         <string>_smb._tcp</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Discovers DVD sources on your local network.</string>
+    <string>Finds the servers with your DVDs, and plays from them.</string>
 </dict>
 </plist>

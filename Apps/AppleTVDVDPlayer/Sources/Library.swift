@@ -33,12 +33,18 @@ final class Library {
     var path: [Location] {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(path), forKey: "path") }
     }
+    /// Films to continue, the latest first.
+    var places: [SavedPlace] = [] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(places), forKey: "places") }
+    }
     @ObservationIgnored private var shares: [Location: SMBShare] = [:]
 
     init() {
         logins = Keychain.load()
         path = UserDefaults.standard.data(forKey: "path")
             .flatMap { try? JSONDecoder().decode([Location].self, from: $0) } ?? []
+        places = UserDefaults.standard.data(forKey: "places")
+            .flatMap { try? JSONDecoder().decode([SavedPlace].self, from: $0) } ?? []
         #if DEBUG
         importLogin(ProcessInfo.processInfo.environment)
         #endif
@@ -50,13 +56,15 @@ final class Library {
     }
 
     func save(_ login: SMBLogin) {
-        remove(login.host)
+        logins.removeAll { $0.host.caseInsensitiveCompare(login.host) == .orderedSame }
+        shares = shares.filter { $0.key.host != login.host }
         logins.append(login)
         Keychain.save(logins)
     }
 
     func remove(_ host: String) {
         logins.removeAll { $0.host.caseInsensitiveCompare(host) == .orderedSame }
+        places.removeAll { place in login(for: place.location.host) == nil }
         shares = shares.filter { $0.key.host != host }
         Keychain.save(logins)
     }
