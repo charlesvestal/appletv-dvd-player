@@ -20,6 +20,7 @@ public struct VTSInfo: Sendable, Equatable {
     public let audioAttributes: [AudioAttributes]
     /// Audio attributes of the menus in this title set.
     public let menuAudioAttributes: [AudioAttributes]
+    public let menuVideoAttributes: VideoAttributes
     /// Subpicture attributes (up to 32 streams).
     public let subpictureAttributes: [SubpictureAttributes]
 }
@@ -60,6 +61,10 @@ public enum VTSParser {
         // 0xE0: VTS_C_ADT sector (cell address table)
         try reader.seek(to: 0xE0)
         let cellAdtSector = try reader.readUInt32()
+
+        // Menu video attributes at 0x100
+        try reader.seek(to: 0x100)
+        let menuVideoAttributes = try VideoAttributes(from: &reader)
 
         // Menu audio: count at 0x102, attributes at 0x104
         try reader.seek(to: 0x102)
@@ -179,6 +184,7 @@ public enum VTSParser {
             videoAttributes: videoAttributes,
             audioAttributes: audioAttrs,
             menuAudioAttributes: menuAudioAttrs,
+            menuVideoAttributes: menuVideoAttributes,
             subpictureAttributes: subpicAttrs
         )
     }

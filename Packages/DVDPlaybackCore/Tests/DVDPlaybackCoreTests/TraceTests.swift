@@ -49,7 +49,8 @@ final class TraceTests: XCTestCase {
 
     /// Same output as tools/dvdnav-reference/trace.c.
     private static func play(_ folder: URL, steps: [String]) async throws -> [String] {
-        let navigator = try await NativeDVDNavigator(provider: FolderProvider(folder: folder))
+        let navigator = try await NativeDVDNavigator(
+            provider: FolderProvider(folder: folder), isWidescreen: false) // Like libdvdnav
         var steps = steps[...]
         var lines: [String] = []
         var blocks = 0, hash: UInt32 = 2_166_136_261, navs = 0, menus = 0, total = 0, unitEnd = false

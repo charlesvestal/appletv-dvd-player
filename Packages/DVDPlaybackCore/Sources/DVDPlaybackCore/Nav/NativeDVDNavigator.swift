@@ -25,13 +25,15 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
     private var loadedSet: VOBSet = .none
     private var reportedJumpCount = 0
 
-    public init(provider: DVDFileProvider) async throws {
+    /// - Parameter isWidescreen: Shape of the TV. Discs can ask for it to choose a menu.
+    public init(provider: DVDFileProvider, isWidescreen: Bool = true) async throws {
         self.provider = provider
         self.discInfo = try await DVDDiscLoader.load(provider: provider)
         log.info("Disc loaded: \(self.discInfo.vmg.titleSearchPointers.count) titles, \(self.discInfo.vtsList.count) title sets")
         self.vm = DVDVirtualMachine(discInfo: discInfo)
         self.vobReader = VOBReader(provider: provider)
         vm.start()
+        if isWidescreen { vm.registers.setSPRM(14, value: 0x0C00) }
     }
 
     // MARK: - PlaybackNavigatorProtocol
@@ -137,6 +139,22 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
             case .dts: return 0x88 + UInt8(number)
             case .lpcm: return 0xA0 + UInt8(number)
             case .mpeg1, .mpeg2ext: return 0xC0 + UInt8(number)
+            }
+        }
+    }
+
+    /// Where to find the overlay of the current place on the disc, and its colours.
+    public var subpictureStream: SubpictureStream? {
+        lock.withLock {
+            let vts = vm.currentVTSIndex.map { discInfo.vtsList[$0] }
+            let video: VideoAttributes?
+            switch vm.domain {
+            case .title: video = vts?.videoAttributes
+            case .vtsm: video = vts?.menuVideoAttributes
+            case .vmgm, .firstPlay: video = discInfo.vmg.menuVideoAttributes
+            }
+            return vm.subpictureStreamNumber(isWide: video?.aspectRatio == .sixteenByNine).map {
+                SubpictureStream(id: 0x20 + UInt8($0), palette: vm.currentPGC.palette, showsAll: vm.showsSubtitles)
             }
         }
     }

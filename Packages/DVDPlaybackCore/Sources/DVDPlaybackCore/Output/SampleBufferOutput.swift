@@ -8,6 +8,8 @@ private let log = Logger(subsystem: "com.dvdplayer", category: "Output")
 public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
     /// Add this layer to a view to see the picture. It keeps the aspect ratio of the disc.
     public let layer = AVSampleBufferDisplayLayer()
+    /// Subtitles and menu highlights. See PlayerLayer.
+    let overlay = Overlay()
     private let video: AVSampleBufferVideoRenderer
     private let audio = AVSampleBufferAudioRenderer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
@@ -42,12 +44,14 @@ public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
         synchronizer.setRate(0, time: CMTime(value: time, timescale: 90_000))
         video.flush()
         audio.flush()
+        overlay.clear()
     }
 
     public func stop() {
         synchronizer.rate = 0
         video.flush()
         audio.flush()
+        overlay.clear()
     }
 
     public func enqueue(_ frame: VideoFrame, at time: Int64) {
@@ -55,12 +59,15 @@ public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
             log.error("Video renderer reset: \(String(describing: self.video.error))")
             video.flush()
         }
+        overlay.setVideo(width: frame.width, height: frame.height, pixelAspect: frame.pixelAspect)
         do {
             video.enqueue(try frame.sampleBuffer(at: time))
         } catch {
             log.error("Video frame dropped: \(error)")
         }
     }
+
+    public func enqueue(_ change: Overlay.Change, at time: Int64) { overlay.add(change, at: time) }
 
     public func enqueue(_ frame: AudioFrame, at time: Int64) {
         if audio.status == .failed {

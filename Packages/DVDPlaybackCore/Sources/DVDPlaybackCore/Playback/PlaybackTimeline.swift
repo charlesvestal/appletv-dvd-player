@@ -7,6 +7,8 @@ struct PlaybackTimeline {
 
     /// End of the last VOBU.
     private(set) var end: Int64
+    /// Whether the disc's timestamps restarted at the last VOBU.
+    private(set) var didRestart = false
     private var offset: Int64 = 0
     private var nextVideo: Int64?
     private var nextAudio: Int64?
@@ -21,7 +23,8 @@ struct PlaybackTimeline {
     /// - Parameter now: Time being presented, or nil if the clock is stopped.
     mutating func beginVOBU(start: UInt32, stop: UInt32, now: Int64?) -> Int64 {
         // Allow small rounding differences between neighbouring VOBUs.
-        if abs(Int64(start) + offset - end) > Self.second / 20 { offset = end - Int64(start) }
+        didRestart = abs(Int64(start) + offset - end) > Self.second / 20
+        if didRestart { offset = end - Int64(start) }
         // Reading fell behind, or a still ended. Leave time to fill the queues again.
         if let now, Int64(start) + offset < now { offset = now + Self.second / 5 - Int64(start) }
         let mapped = Int64(start) + offset

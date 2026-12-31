@@ -1,3 +1,4 @@
+import DVDKit
 import Foundation
 
 public enum DVDRemoteCommand: Equatable, Sendable {
@@ -30,4 +31,15 @@ public protocol PlaybackNavigatorProtocol: DVDNavigatorProtocol {
     var isInMenu: Bool { get }
     /// Substream ID of the audio track to play, or nil for none.
     var audioStreamID: UInt8? { get }
+    var subpictureStream: SubpictureStream? { get }
+    /// Buttons at the place being read, and the highlighted one starting at 1.
+    var menuState: (highlights: ButtonHighlights, selected: Int)? { get }
+}
+
+public struct SubpictureStream: Sendable, Equatable {
+    /// Substream ID, from 0x20.
+    public var id: UInt8
+    public var palette: [UInt32]
+    /// False to show only subpictures that the disc forces.
+    public var showsAll: Bool
 }

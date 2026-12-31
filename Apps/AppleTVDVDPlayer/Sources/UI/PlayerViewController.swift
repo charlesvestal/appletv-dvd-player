@@ -9,6 +9,8 @@ final class PlayerViewController: UIViewController {
     private var playbackTask: Task<Void, Never>?
 
     private let output = SampleBufferOutput()
+    private lazy var playerLayer = PlayerLayer(output: output)
+    private var displayLink: CADisplayLink?
 
     init(source: DVDSource) {
         self.source = source
@@ -21,7 +23,7 @@ final class PlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .black
 
-        view.layer.addSublayer(output.layer)
+        view.layer.addSublayer(playerLayer)
 
         // Show loading indicator
         let spinner = UIActivityIndicatorView(style: .large)
@@ -37,8 +39,20 @@ final class PlayerViewController: UIViewController {
         super.viewDidLayoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        output.layer.frame = view.bounds
+        playerLayer.frame = view.bounds
         CATransaction.commit()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // The display link keeps its target, so it is stopped in viewDidDisappear.
+        let link = CADisplayLink(target: self, selector: #selector(updateOverlay))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func updateOverlay() {
+        playerLayer.update(selectedButton: session?.selectedButton ?? 0)
     }
 
     private func startPlayback() {
@@ -156,6 +170,8 @@ final class PlayerViewController: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        displayLink?.invalidate()
+        displayLink = nil
         playbackTask?.cancel()
         session?.stop()
     }

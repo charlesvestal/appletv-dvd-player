@@ -34,6 +34,8 @@ public final class PlaybackSession: @unchecked Sendable {
     private var startTime: Int64 = 0
     private var stillStart: Int64?
     private var audioStreamID: UInt8?
+    private var subpicture = SubpictureDecoder()
+    private var subpictureStream: SubpictureStream?
 
     public init(navigator: any DVDNavigatorProtocol, decoder: any DVDDecoderProtocol,
                 output: any PlaybackOutput) {
@@ -55,6 +57,11 @@ public final class PlaybackSession: @unchecked Sendable {
 
     public func getAngleInfo() async throws -> (current: Int, total: Int) {
         try await navigator.getAngleInfo()
+    }
+
+    /// Number of the highlighted menu button, or 0 if there is none.
+    public var selectedButton: Int {
+        (navigator as? any PlaybackNavigatorProtocol)?.menuState?.selected ?? 0
     }
 
     public var isPaused: Bool { state.withLock { $0.isPaused } }
@@ -111,6 +118,7 @@ public final class PlaybackSession: @unchecked Sendable {
     /// The user jumped somewhere. Drop what is queued so the new place appears at once.
     private func jump() {
         decoder.flush()
+        subpicture.reset()
         startTime = output.time
         output.flush(at: startTime)
         timeline = PlaybackTimeline(start: startTime)
@@ -128,6 +136,17 @@ public final class PlaybackSession: @unchecked Sendable {
         guard let nav = lastBlock().flatMap(NavPack.init) else { return }
         let start = timeline.beginVOBU(start: nav.startPTS, stop: nav.endPTS,
                                        now: clockStarted ? output.time : nil)
+        if timeline.didRestart {
+            // Another recording: what the overlay showed does not belong to it.
+            subpicture.reset()
+            output.enqueue(.subpicture(nil, palette: []), at: start)
+        }
+        // Buttons can appear later than the VOBU that announces them.
+        var highlightTime = start
+        if let highlights = nav.highlights, highlights.isNew, let time = timeline.map(Int64(highlights.startPTS)),
+           time > start, time < timeline.end { highlightTime = time }
+        output.enqueue(.highlights(nav.highlights), at: highlightTime)
+
         if start - startTime >= Self.preroll { startClock() }
         if clockStarted { try await wait(until: start - Self.lead) }
     }
@@ -172,13 +191,24 @@ public final class PlaybackSession: @unchecked Sendable {
                 timeline.resetAudio()
             }
             audioStreamID = id
+            let stream = navigator.subpictureStream
+            if stream?.id != subpictureStream?.id { subpicture.reset() }
+            subpictureStream = stream
         }
-        let packet = PESDemuxer.demux(sector: sector, audioStreamID: audioStreamID ?? 0x80)
+        let packet = PESDemuxer.demux(sector: sector, audioStreamID: audioStreamID ?? 0x80,
+                                      subpictureStreamID: subpictureStream?.id)
         if let data = packet.videoData {
             show(try decoder.decodeVideo(data, pts: timeline.map(packet.videoPTS)))
         }
         if let data = packet.audioData {
             play(try decoder.decodeAudio(data, pts: timeline.map(packet.audioPTS)))
+        }
+        if let data = packet.subpictureData, let stream = subpictureStream,
+           let unit = subpicture.decode(data, pts: timeline.map(packet.subpicturePTS)) {
+            for event in unit.events {
+                let picture = event.subpicture.flatMap { stream.showsAll || $0.isForced ? $0 : nil }
+                output.enqueue(.subpicture(picture, palette: stream.palette), at: unit.pts + event.delay)
+            }
         }
     }
 

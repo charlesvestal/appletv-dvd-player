@@ -12,12 +12,14 @@ struct PESDemuxer {
         /// Nil when no PES header in the sector carried a timestamp.
         var videoPTS: Int64?
         var audioPTS: Int64?
+        var subpictureData: Data?
+        var subpicturePTS: Int64?
     }
 
     /// Demux a single 2048-byte VOB sector.
     /// Returns extracted video ES payload and/or audio ES payload.
     /// Only the audio track with substream ID `audioStreamID` is returned (AC3 is 0x80-0x87).
-    static func demux(sector: Data, audioStreamID: UInt8 = 0x80) -> DemuxResult {
+    static func demux(sector: Data, audioStreamID: UInt8 = 0x80, subpictureStreamID: UInt8? = nil) -> DemuxResult {
         var result = DemuxResult()
         let count = sector.count
         guard count >= 14 else { return result }
@@ -74,6 +76,13 @@ struct PESDemuxer {
                 if let payload, !payload.isEmpty {
                     result.audioData = (result.audioData ?? Data()) + payload
                     if result.audioPTS == nil { result.audioPTS = pts }
+                } else if let subpictureStreamID {
+                    // Same PES layout, but only the substream ID precedes the data.
+                    let (payload, pts) = extractPESPayload(from: sector, pesDataStart: pesStart, pesDataEnd: pesEnd)
+                    if let payload, payload.first == subpictureStreamID {
+                        result.subpictureData = (result.subpictureData ?? Data()) + payload.dropFirst()
+                        if result.subpicturePTS == nil { result.subpicturePTS = pts }
+                    }
                 }
             }
             // 0xBB (system header), 0xBE (padding), 0xBF (private stream 2 / NAV)

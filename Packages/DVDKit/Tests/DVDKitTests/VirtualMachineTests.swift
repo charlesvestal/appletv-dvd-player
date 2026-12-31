@@ -38,7 +38,8 @@ struct VirtualMachineTests {
                     partOfTitleSearchTable: [[PartOfTitle(pgcNumber: 1, programNumber: 1),
                                               PartOfTitle(pgcNumber: 1, programNumber: 2)]],
                     cellAddressTable: [], menus: MenuTable(), videoAttributes: attributes,
-                    audioAttributes: [], menuAudioAttributes: [], subpictureAttributes: [])
+                    audioAttributes: [], menuAudioAttributes: [], menuVideoAttributes: attributes,
+                    subpictureAttributes: [])
         }
         let vm = DVDVirtualMachine(discInfo: DVDDiscInfo(vmg: vmg, vtsList: vts.map { [$0] } ?? []))
         vm.start()

@@ -32,15 +32,16 @@ struct FolderProvider: DVDFileProvider {
 }
 
 final class PlayerView: NSView {
-    let output: SampleBufferOutput
+    private let player: PlayerLayer
     var onKey: ((NSEvent) -> Bool)?
+    var selectedButton: (() -> Int)?
 
     init(output: SampleBufferOutput) {
-        self.output = output
+        player = PlayerLayer(output: output)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = .black
-        layer?.addSublayer(output.layer)
+        layer?.addSublayer(player)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -49,8 +50,16 @@ final class PlayerView: NSView {
 
     override func layout() {
         super.layout()
-        output.layer.frame = bounds
+        player.frame = bounds
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        displayLink(target: self, selector: #selector(update)).add(to: .main, forMode: .common)
+    }
+
+    @objc private func update() { player.update(selectedButton: selectedButton?() ?? 0) }
 
     override func keyDown(with event: NSEvent) {
         if onKey?(event) != true { super.keyDown(with: event) }
@@ -73,6 +82,7 @@ final class Player: NSObject, NSApplicationDelegate, PlaybackSessionDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let view = PlayerView(output: output)
         view.onKey = { [weak self] in self?.handle($0) ?? false }
+        view.selectedButton = { [weak self] in self?.session?.selectedButton ?? 0 }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
                               backing: .buffered, defer: false)

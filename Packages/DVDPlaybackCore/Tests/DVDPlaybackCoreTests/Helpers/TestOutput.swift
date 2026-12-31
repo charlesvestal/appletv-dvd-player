@@ -13,6 +13,7 @@ final class TestOutput: PlaybackOutput, @unchecked Sendable {
     private let lock = NSLock()
     private var state = State()
     private let speed: Double
+    let overlay = Overlay()
 
     init(speed: Double = 1) { self.speed = speed }
 
@@ -48,6 +49,7 @@ final class TestOutput: PlaybackOutput, @unchecked Sendable {
     func enqueue(_ frame: VideoFrame, at time: Int64) {
         lock.withLock {
             state.video.append(time)
+            overlay.setVideo(width: frame.width, height: frame.height, pixelAspect: frame.pixelAspect)
             if state.started != nil, time < now { state.late += 1 }
         }
     }
@@ -59,6 +61,8 @@ final class TestOutput: PlaybackOutput, @unchecked Sendable {
         }
     }
 
+    func enqueue(_ change: Overlay.Change, at time: Int64) { overlay.add(change, at: time) }
+
     func setRunning(_ running: Bool) {
         lock.withLock {
             state.base = now
@@ -67,6 +71,7 @@ final class TestOutput: PlaybackOutput, @unchecked Sendable {
     }
 
     func flush(at time: Int64) {
+        overlay.clear()
         lock.withLock {
             state.base = time
             state.started = nil

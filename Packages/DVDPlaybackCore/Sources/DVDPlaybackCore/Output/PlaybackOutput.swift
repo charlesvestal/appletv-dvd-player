@@ -10,6 +10,8 @@ public protocol PlaybackOutput: AnyObject, Sendable {
     func start() throws
     func enqueue(_ frame: VideoFrame, at time: Int64)
     func enqueue(_ frame: AudioFrame, at time: Int64)
+    /// Change the subtitle or menu overlay. Nil clears it.
+    func enqueue(_ overlay: Overlay.Change, at time: Int64)
     func setRunning(_ running: Bool)
     /// Drop everything that is queued, and stop the clock at a time. The last picture stays.
     func flush(at time: Int64)

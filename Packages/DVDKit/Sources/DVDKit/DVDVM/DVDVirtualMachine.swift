@@ -624,6 +624,21 @@ public final class DVDVirtualMachine: @unchecked Sendable {
 
     // MARK: - Streams
 
+    /// Physical number of the subpicture stream to show, or nil if there is none.
+    /// - Parameter isWide: Whether the video is 16:9, which can have its own stream.
+    public func subpictureStreamNumber(isWide: Bool) -> Int? {
+        let control = currentPGC.subpictureStreamControl
+        let logical = domain == .title ? Int(registers.getSPRM(2) & 0x3F) : 0
+        // Buttons are drawn with stream 0, also when no subtitle is chosen.
+        for index in [logical, 0] where control.indices.contains(index) && control[index] & 0x8000_0000 != 0 {
+            return Int(control[index] >> (isWide ? 16 : 24)) & 0x1F
+        }
+        return domain == .title ? nil : 0
+    }
+
+    /// Whether to show all subpictures, or only forced ones.
+    public var showsSubtitles: Bool { domain != .title || registers.getSPRM(2) & 0x40 != 0 }
+
     /// Physical number of the audio stream to play, or nil if there is none.
     public var audioStreamNumber: Int? {
         let control = currentPGC.audioStreamControl

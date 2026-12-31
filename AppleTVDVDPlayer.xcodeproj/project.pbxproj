@@ -27,6 +27,8 @@
 		7B2BF37E9F153BE8AD8BD702 /* SeekableDataSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 422CEBD6AF87975044D6EB04 /* SeekableDataSource.swift */; };
 		7BB664FB073E1DBA9C002CDF /* CFFmpegBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = 7D6A9F469FC045C0697C8AC7 /* CFFmpegBridge.m */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/ThirdParty/include"; }; };
 		7FABBE1032BFA39992A4C685 /* PlaybackOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09E1EF52E53AC5AD6652F766 /* PlaybackOutput.swift */; };
+		07CF8510EA57BF61E779CEAE /* Overlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80A86B742C56CEBD960FED72 /* Overlay.swift */; };
+		42B6B7DBCC5077491DE052AF /* PlayerLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7B8A2D0E98D6EEA9135A190 /* PlayerLayer.swift */; };
 		8E7ADCDBDC31897EC4F6C48C /* LiveDVDNavigator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FA1C73BAAE65DC30B752548 /* LiveDVDNavigator.swift */; };
 		9D7364A43394CFD7BEEB775D /* AMSMB2Conformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3788C5457D533EB0BE43DE48 /* AMSMB2Conformance.swift */; };
 		A4CBAC9A9FABA42F92BE4D4E /* DVDNavigationEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B62962A29068FD430A0B052F /* DVDNavigationEvent.swift */; };
@@ -47,6 +49,8 @@
 		000CC0594F687AA24251CDDA /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		01E217530A4EA404D5AC2C9A /* LiveDVDDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDVDDecoder.swift; sourceTree = "<group>"; };
 		09E1EF52E53AC5AD6652F766 /* PlaybackOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackOutput.swift; sourceTree = "<group>"; };
+		80A86B742C56CEBD960FED72 /* Overlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Overlay.swift; sourceTree = "<group>"; };
+		E7B8A2D0E98D6EEA9135A190 /* PlayerLayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerLayer.swift; sourceTree = "<group>"; };
 		149A3C676518084D9101E573 /* AppCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinator.swift; sourceTree = "<group>"; };
 		22E5334CF895B7B10DF1525C /* DVDDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DVDDecoder.swift; sourceTree = "<group>"; };
 		363709A3E4B6DC1DF707065B /* SMBClientFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMBClientFactory.swift; sourceTree = "<group>"; };
@@ -148,6 +152,8 @@
 			isa = PBXGroup;
 			children = (
 				09E1EF52E53AC5AD6652F766 /* PlaybackOutput.swift */,
+				80A86B742C56CEBD960FED72 /* Overlay.swift */,
+				E7B8A2D0E98D6EEA9135A190 /* PlayerLayer.swift */,
 				BCEE90D052CFEF0F13E65BD7 /* SampleBufferOutput.swift */,
 				FA36CC7514D7D01F94AFFEB8 /* SampleBuffers.swift */,
 			);
@@ -339,6 +345,8 @@
 				5FE51AE58C3AD0441472436B /* CDVDNavBridge.mm in Sources */,
 				7BB664FB073E1DBA9C002CDF /* CFFmpegBridge.m in Sources */,
 				7FABBE1032BFA39992A4C685 /* PlaybackOutput.swift in Sources */,
+				07CF8510EA57BF61E779CEAE /* Overlay.swift in Sources */,
+				42B6B7DBCC5077491DE052AF /* PlayerLayer.swift in Sources */,
 				D6E1724377FEDF5C297E1BA3 /* DVDDecoder.swift in Sources */,
 				A4CBAC9A9FABA42F92BE4D4E /* DVDNavigationEvent.swift in Sources */,
 				2AA79CBA35C4658B3C3D1E68 /* DVDNavigator.swift in Sources */,
