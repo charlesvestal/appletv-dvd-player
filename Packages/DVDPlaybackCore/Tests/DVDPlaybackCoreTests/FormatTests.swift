@@ -92,7 +92,6 @@ final class FormatTests: XCTestCase {
         XCTAssertTrue(frames.allSatisfy { $0.duration == 1800 })
     }
 
-    /// A still menu can be one interlaced picture. The picture size can change between menus.
     /// A menu can be one picture, followed by VOBUs that only have buttons.
     func testStillMenuPictureAppears() async throws {
         let vob = folder.appendingPathComponent("still.vob")
@@ -120,6 +119,29 @@ final class FormatTests: XCTestCase {
         try await playback.value
     }
 
+    /// The shape of the picture can change without a change of size.
+    func testAspectRatio() throws {
+        let decoder = try LiveDVDDecoder()
+        var frames: [VideoFrame] = []
+        for (index, (size, aspect)) in [("720x576", "4:3"), ("720x576", "16:9"), ("720x576", "4:3")].enumerated() {
+            let vob = folder.appendingPathComponent("aspect\(index).vob")
+            try run(["-f", "lavfi", "-i", "testsrc2=s=\(size):r=25", "-frames:v", "5", "-vf", "setfield=tff", "-aspect", aspect,
+                     "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-f", "dvd", vob.path])
+            for sector in try sectors(vob) {
+                let packet = PESDemuxer.demux(sector: sector)
+                if let data = packet.videoData { frames += try decoder.decodeVideo(data, pts: packet.videoPTS) }
+            }
+        }
+        frames += try decoder.finish().video
+        let shapes = frames.map { Double($0.width * $0.pixelAspect.width) / Double($0.height * $0.pixelAspect.height) }
+        // 5 pictures of 2 fields each. The codec drops the last picture before a change.
+        XCTAssertEqual(shapes.count, 8 + 8 + 10)
+        for (index, shape) in shapes.enumerated() {
+            XCTAssertEqual(shape, (8..<16).contains(index) ? 16.0 / 9 : 4.0 / 3, accuracy: 0.001, "picture \(index)")
+        }
+    }
+
+    /// A still menu can be one interlaced picture. The picture size can change between menus.
     func testSinglePictureAndSizeChange() throws {
         var clips: [URL] = []
         for (name, size) in [("a", "720x576"), ("b", "352x288")] {

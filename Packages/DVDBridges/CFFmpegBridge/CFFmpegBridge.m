@@ -175,6 +175,11 @@ static void set_time(CFFDecoder *dec, AVFrame *frame) {
     // The filter complains when these change, and nothing here uses them.
     frame->colorspace = AVCOL_SPC_UNSPECIFIED;
     frame->color_range = AVCOL_RANGE_UNSPECIFIED;
+    // The filter replaces the pixel shape with one fixed value, but a 4:3 menu and a 16:9 film
+    // can have the same size. It leaves this field alone.
+    AVRational aspect = frame->sample_aspect_ratio;
+    frame->opaque = aspect.num > 0 && aspect.den > 0
+        ? (void *)(((uintptr_t)aspect.num << 32) | (uint32_t)aspect.den) : NULL;
 }
 
 // Get the next picture from the deinterlacer into outputFrame.
@@ -255,10 +260,9 @@ int cffdecoder_recv_video_frame(CFFDecoder *dec, CFFVideoFrame *outFrame) {
     outFrame->nv12DataSize = nv12Size;
     outFrame->pts = pts;
     outFrame->duration = duration;
-    AVRational aspect = frame->sample_aspect_ratio;
-    int known = aspect.num > 0 && aspect.den > 0;
-    outFrame->aspectWidth = known ? aspect.num : 1;
-    outFrame->aspectHeight = known ? aspect.den : 1;
+    uintptr_t aspect = (uintptr_t)frame->opaque;
+    outFrame->aspectWidth = aspect ? (int)(aspect >> 32) : 1;
+    outFrame->aspectHeight = aspect ? (int)(aspect & 0xFFFFFFFF) : 1;
 
     av_frame_unref(frame);
     return 0;
