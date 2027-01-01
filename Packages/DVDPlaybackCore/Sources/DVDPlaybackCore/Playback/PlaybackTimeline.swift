@@ -11,7 +11,9 @@ struct PlaybackTimeline {
     private(set) var didRestart = false
     private var offset: Int64 = 0
     private var nextVideo: Int64?
-    private var nextAudio: Int64?
+    /// Counted in samples. Many blocks are not a whole number of 90 kHz units long, and rounding
+    /// each one would add up to a gap.
+    private var nextAudio: (sample: Int64, rate: Int64)?
 
     init(start: Int64 = 0) {
         end = start
@@ -44,11 +46,22 @@ struct PlaybackTimeline {
     }
 
     mutating func time(of frame: AudioFrame) -> Int64? {
-        guard var time = frame.pts ?? nextAudio else { return nil }
+        let rate = Int64(frame.sampleRate)
+        guard rate > 0 else { return nil }
+        var sample = frame.pts.map { Self.scale($0, by: rate, over: Self.second) }
         // Rounded timestamps would leave gaps of a sample, which are audible.
-        if let next = nextAudio, abs(time - next) < Self.second / 100 { time = next }
-        nextAudio = time + frame.duration
-        return time
+        if let next = nextAudio, next.rate == rate, sample.map({ abs($0 - next.sample) < rate / 100 }) ?? true {
+            sample = next.sample
+        }
+        guard let sample else { return nil }
+        nextAudio = (sample + Int64(frame.sampleCount), rate)
+        return Self.scale(sample, by: Self.second, over: rate)
+    }
+
+    /// Rounded to the nearest whole number.
+    private static func scale(_ value: Int64, by factor: Int64, over divisor: Int64) -> Int64 {
+        let product = value * factor
+        return (product + (product < 0 ? -divisor : divisor) / 2) / divisor
     }
 
     /// Forget the last audio time. Call when the audio track changes.

@@ -30,6 +30,12 @@ public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
         CMTimeConvertScale(synchronizer.currentTime(), timescale: 90_000, method: .default).value
     }
 
+    /// Pictures shown and pictures that came too late for the screen, for diagnosis.
+    public func pictureCounts() async -> (total: Int, dropped: Int)? {
+        guard #available(macOS 14.4, *), let metrics = try? await video.videoPerformanceMetrics else { return nil }
+        return (metrics.totalNumberOfFrames, metrics.numberOfDroppedFrames)
+    }
+
     public var isRunning: Bool { synchronizer.rate != 0 }
 
     /// Turn on the audio session. Returns how many channels the TV or receiver can play.

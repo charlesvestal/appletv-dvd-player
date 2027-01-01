@@ -42,6 +42,11 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
         }
     }
 
+    /// Pictures per second, counting both fields: 50 for PAL, 59.94 for NTSC.
+    public var refreshRate: Double {
+        (discInfo.vtsList.first?.videoAttributes ?? discInfo.vmg.menuVideoAttributes).standard == .pal ? 50 : 60_000 / 1001
+    }
+
     // MARK: - PlaybackNavigatorProtocol
 
     public func nextEvent() async throws -> DVDNavigationEvent {

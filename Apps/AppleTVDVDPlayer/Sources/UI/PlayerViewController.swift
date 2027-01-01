@@ -157,6 +157,7 @@ final class PlayerViewController: UIViewController {
         displayLink = nil
         playback?.cancel()
         session?.stop()
+        DisplayRate.reset()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -226,6 +227,7 @@ final class PlayerViewController: UIViewController {
                 let provider = try await share.openDisc(disc.location.path)
                 let navigator = try await NativeDVDNavigator(provider: provider, language: language)
                 if let start, !navigator.open(start) { log.error("The saved place does not fit this disc") }
+                await DisplayRate.match(navigator.refreshRate)
                 let channels = try SampleBufferOutput.prepareAudio()
                 log.info("Audio output has \(channels) channels")
                 let session = PlaybackSession(
@@ -233,6 +235,9 @@ final class PlayerViewController: UIViewController {
                 guard let self, !Task.isCancelled else { return }
                 self.navigator = navigator
                 self.session = session
+                #if DEBUG
+                self.reportPictures()
+                #endif
                 try await Task.detached(priority: .userInitiated) { try await session.start() }.value
                 guard !Task.isCancelled else { return }
                 self.close()
@@ -243,6 +248,23 @@ final class PlayerViewController: UIViewController {
             }
         }
     }
+
+    #if DEBUG
+    /// Print dropped pictures, to read with `devicectl device process launch --console`.
+    private func reportPictures() {
+        Task { [weak self] in
+            var last = (total: 0, dropped: 0)
+            while let self, playback?.isCancelled == false {
+                if let counts = await output.pictureCounts() {
+                    print("PICTURES +\(counts.total - last.total), dropped +\(counts.dropped - last.dropped), all \(counts),",
+                          "screen \(UIScreen.main.maximumFramesPerSecond) Hz, waiting \(session?.isWaiting == true)")
+                    last = counts
+                }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+    #endif
 
     private func show(_ error: any Error) {
         guard viewIfLoaded?.window != nil else { return }

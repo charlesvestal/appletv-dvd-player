@@ -36,4 +36,17 @@ final class PlaybackTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.time(of: audio(2881)), 2880)
         XCTAssertEqual(timeline.time(of: audio(90_000)), 90_000, "a real gap stays")
     }
+
+    /// 502 samples are 941.25 units of 90 kHz. LPCM blocks on discs are this short.
+    func testShortAudioBlocksStayAdjacent() {
+        var timeline = PlaybackTimeline()
+        for block in 0..<100_000 {
+            let exact = Double(block) * 941.25
+            let frame = AudioFrame(samples: Data(count: 502 * 8), sampleRate: 48000, channels: 2, pts: Int64(exact))
+            let time = timeline.time(of: frame)!
+            // This is how the output converts it. Every block must start where the last one ended.
+            let sample = (Double(time) * 48000 / 90_000).rounded()
+            guard Int(sample) == block * 502 else { return XCTFail("block \(block) starts at sample \(sample)") }
+        }
+    }
 }

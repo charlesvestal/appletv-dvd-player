@@ -25,6 +25,8 @@ struct HelpView: View {
             Text("This app plays unencrypted DVDs: ISO images and VIDEO_TS folders.")
                 .foregroundStyle(.secondary)
                 .padding(.top, 20)
+            Text("If movement is not smooth, turn on Match Frame Rate in the Apple TV’s Settings, under Video and Audio, Match Content.")
+                .foregroundStyle(.secondary)
             Button("Licenses") { showsLicense = true }
         }
         .font(.callout)

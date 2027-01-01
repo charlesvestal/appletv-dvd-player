@@ -39,11 +39,8 @@ public struct AudioFrame: Sendable {
         self.channels = channels; self.pts = pts
     }
 
-    /// In 90 kHz units.
-    public var duration: Int64 {
-        guard sampleRate > 0, channels > 0 else { return 0 }
-        return Int64(samples.count / (4 * channels)) * 90_000 / Int64(sampleRate)
-    }
+    /// Samples of each channel.
+    public var sampleCount: Int { channels > 0 ? samples.count / (4 * channels) : 0 }
 }
 
 public enum AudioCodec: Sendable, Equatable {
