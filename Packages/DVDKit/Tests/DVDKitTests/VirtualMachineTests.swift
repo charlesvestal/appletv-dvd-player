@@ -24,7 +24,7 @@ struct VirtualMachineTests {
             stillTime: 0, pgPlaybackMode: 0, palette: [])
     }
 
-    private func machine(_ commands: [Bytes], title: ProgramChain? = nil) -> DVDVirtualMachine {
+    private func machine(_ commands: [Bytes], title: ProgramChain? = nil, menus: MenuTable = MenuTable()) -> DVDVirtualMachine {
         var video = IFOReader(data: Data([0x40, 0]))
         let attributes = try! VideoAttributes(from: &video)
         // Title 1: title set 1, title 1, one angle, two chapters
@@ -37,7 +37,7 @@ struct VirtualMachineTests {
             VTSInfo(vtsNumber: 1, pgcInfoTable: [$0],
                     partOfTitleSearchTable: [[PartOfTitle(pgcNumber: 1, programNumber: 1),
                                               PartOfTitle(pgcNumber: 1, programNumber: 2)]],
-                    cellAddressTable: [], menus: MenuTable(), videoAttributes: attributes,
+                    cellAddressTable: [], menus: menus, videoAttributes: attributes,
                     audioAttributes: [], menuAudioAttributes: [], menuVideoAttributes: attributes,
                     subpictureAttributes: [])
         }
@@ -89,5 +89,17 @@ struct VirtualMachineTests {
         #expect(vm.playTitle(1))
         #expect(vm.nextAction() == .cellChange)
         #expect(!vm.playTitle(2))
+    }
+
+    /// Escape from L.A. compares the title number in its menu to keep the chosen sound and subtitles.
+    @Test func menuOfATitleSetsBothTitleNumbers() {
+        // Jump to the root menu of title 1 in title set 1.
+        let vm = machine([(0x30, 6, 0, 1, 1, 0x83, 0, 0)], title: chain(cells: 1),
+                         menus: MenuTable(pgcs: [chain(cells: 1)], entryCodes: [0x83]))
+        vm.registers.setSPRM(4, value: 9)
+        #expect(vm.nextAction() == .cellChange)
+        #expect(vm.domain == .vtsm)
+        #expect(vm.registers.getSPRM(4) == 1)
+        #expect(vm.registers.getSPRM(5) == 1)
     }
 }

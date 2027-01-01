@@ -792,15 +792,20 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         let programIndex = Int(part.programNumber) - 1
         let cell = pgc.programMap.indices.contains(programIndex) ? Int(pgc.programMap[programIndex]) - 1 : 0
 
+        setTitleNumber(vtsTitle, vts: vtsIndex)
+        registers.setSPRM(7, value: UInt16(chapter))
+        enter(.title, vts: vtsIndex, pgc: pgc, index: pgcIndex, cell: cell)
+        return true
+    }
+
+    /// Set the title number in the title set, and the matching one on the disc.
+    private func setTitleNumber(_ vtsTitle: Int, vts vtsIndex: Int) {
         if let title = discInfo.vmg.titleSearchPointers.firstIndex(where: {
             Int($0.vtsNumber) == vtsIndex + 1 && Int($0.vtsTitleNumber) == vtsTitle
         }) {
             registers.setSPRM(4, value: UInt16(title + 1))
         }
         registers.setSPRM(5, value: UInt16(vtsTitle))
-        registers.setSPRM(7, value: UInt16(chapter))
-        enter(.title, vts: vtsIndex, pgc: pgc, index: pgcIndex, cell: cell)
-        return true
     }
 
     // MARK: - Menus and resume
@@ -828,7 +833,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
             guard let vtsIndex, discInfo.vtsList.indices.contains(vtsIndex) else { return false }
             let menus = discInfo.vtsList[vtsIndex].menus
             guard let index = menus.index(ofMenu: id) else { return false }
-            if let title, title > 0 { registers.setSPRM(5, value: UInt16(title)) }
+            if let title, title > 0 { setTitleNumber(title, vts: vtsIndex) }
             enter(.vtsm, vts: vtsIndex, pgc: menus.pgcs[index], index: index)
             return true
         }
