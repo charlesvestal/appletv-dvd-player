@@ -48,6 +48,8 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         var postCommand: Int?
         /// SPRM 4-8.
         var registers: [UInt16]
+        /// The viewer left the film. Otherwise the disc did, often after a logo.
+        var isByViewer = false
     }
 
     /// A menu that Back can return to.
@@ -143,7 +145,13 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     public var isInMenu: Bool { domain == .vmgm || domain == .vtsm }
     public var isStopped: Bool { phase == .stopped }
     public var highlights: ButtonHighlights? { vobu?.nav?.highlights }
-    public var canResume: Bool { resumePoint != nil }
+    /// True if the viewer left a film to open this menu.
+    public var canResume: Bool { resumePoint?.isByViewer == true }
+    /// True while a menu plays a part without buttons.
+    public var isInOpening: Bool {
+        guard isInMenu, let nav = vobu?.nav, nav.highlights == nil else { return false }
+        return phase == .cell || phase == .cellStill || phase == .pgcStill
+    }
     /// Navigation pack of the VOBU being read.
     public var currentNav: NavPack? { vobu?.nav }
     /// VOBU being read.
@@ -400,7 +408,9 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     public func activateButton() {
         guard let button = highlightedButton else { return }
         let place = isInMenu ? currentMenuPlace : nil
+        let wasInFilm = domain == .title
         if perform(DVDCommandExecutor.execute(button.command, registers: &registers)) {
+            if wasInFilm, isInMenu { resumePoint?.isByViewer = true }
             userJumpCount += 1
             pressedMenu = place
         }
@@ -411,7 +421,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     @discardableResult
     public func callMenu() -> Bool {
         if domain == .vtsm, let menus = currentVTS?.menus, menus.index(ofMenu: 3) == currentPGCIndex { return false }
-        let point = makeResumePoint(cell: 0)
+        let point = makeResumePoint(cell: 0, isByViewer: true)
         guard openMenu(.vtsMenu(vts: nil, title: nil, id: 3)) || openMenu(.vmgmMenu(id: 2)) else {
             // Some discs do not say where their menu is, but it may have been on screen before.
             guard domain == .title, let topMenu else { return false }
@@ -425,6 +435,24 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         menuWasCalled = true
         awaitsCalledMenu = true
         return true
+    }
+
+    // MARK: - Openings
+
+    /// Skip a part of a menu without buttons. Without a sector, this does what the disc does
+    /// when the cell ends.
+    public func skipOpening(to sector: UInt32? = nil) {
+        guard isInOpening else { return }
+        userJumpCount += 1
+        if let sector {
+            phase = .cell
+            previousVOBU = nil
+            beginVOBU(sector)
+            return
+        }
+        if phase != .pgcStill { completeCell() }
+        // The picture to hold was skipped.
+        if phase == .pgcStill { enterPostCommands() }
     }
 
     // MARK: - Seeking
@@ -511,7 +539,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     /// Show a menu again as the user left it.
     private func show(_ place: MenuPlace) {
         let list = place.domain == .vmgm ? discInfo.vmg.menus.pgcs : discInfo.vtsList[place.vtsIndex ?? 0].menus.pgcs
-        let point = makeResumePoint(cell: 0)
+        let point = makeResumePoint(cell: 0, isByViewer: true)
         var restored = place.registers
         // Keep the sound, subtitles and angle, and what the user changed in the menu they leave.
         for index in 1...3 { restored.setSPRM(index, value: registers.getSPRM(index)) }
@@ -785,7 +813,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     }
 
     /// The point to return to after a menu. Calls from a menu keep the existing point.
-    private func makeResumePoint(cell: Int) -> ResumePoint? {
+    private func makeResumePoint(cell: Int, isByViewer: Bool = false) -> ResumePoint? {
         guard domain == .title, let vts = currentVTSIndex else { return resumePoint }
         return ResumePoint(
             vtsIndex: vts,
@@ -793,7 +821,8 @@ public final class DVDVirtualMachine: @unchecked Sendable {
             cellIndex: cell > 0 ? cell - 1 : currentCellIndex,
             sector: cell > 0 ? nil : previousVOBU ?? vobu?.start,
             postCommand: cell == 0 && phase == .postCommands ? commandIndex : nil,
-            registers: Array(registers.sprm[4...8]))
+            registers: Array(registers.sprm[4...8]),
+            isByViewer: isByViewer)
     }
 
     private func resume(at point: ResumePoint) -> Bool {

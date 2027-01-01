@@ -9,7 +9,8 @@ private let log = Logger(subsystem: "com.dvdplayer", category: "Player")
 
 /// Plays a disc.
 ///
-/// On a menu, the arrows and select go to the disc. During a film, left and right skip 10
+/// On a menu, the arrows and select go to the disc. Before its buttons appear, right skips to
+/// them and select opens the options. During a film, left and right skip 10
 /// seconds, or a chapter if they are held, and select opens the options. While the film is
 /// paused, left, right and swipes choose another time, and Play goes there. Holding select
 /// opens the options everywhere. Back goes up one level: from the film to its menu, up through the menus, then out of the player.
@@ -386,9 +387,14 @@ final class PlayerViewController: UIViewController {
         guard let options = navigator?.options else { return }
         if options.hasButtons {
             send(command)
-        } else if !options.isInMenu {
+        } else if !options.isInMenu || options.isInOpening {
             showOptions()
         }
+    }
+
+    private func skipOpening() {
+        guard let session else { return }
+        Task { _ = try? await session.skipOpening() }
     }
 
     // MARK: - Moving in the film
@@ -396,6 +402,7 @@ final class PlayerViewController: UIViewController {
     private func arrowBegan(_ command: DVDRemoteCommand) {
         guard let options = navigator?.options else { return }
         if options.hasButtons { return send(command) }
+        if options.isInOpening, command == .right { return skipOpening() }
         guard !options.isInMenu else { return }
         arrow = command == .left ? -1 : 1
         arrowWasHeld = false
@@ -448,8 +455,10 @@ final class PlayerViewController: UIViewController {
     }
 
     private func skipChapter(_ step: Int) {
-        guard let session, let navigator, session.place != nil else { return }
+        guard let session, let navigator else { return }
         let options = navigator.options
+        if options.isInOpening, step > 0 { return skipOpening() }
+        guard session.place != nil else { return }
         guard options.chapterCount > 1 else { return status.show("No chapters") }
         // Like a CD player: first go to the start of this chapter.
         let starts = navigator.chapterStarts
@@ -480,12 +489,12 @@ final class PlayerViewController: UIViewController {
     private func select() {
         if session?.isPaused == true, transport.target != nil { return goToTarget() }
         guard let options = navigator?.options else { return }
-        if options.hasButtons { send(.select) } else if !options.isInMenu { showOptions() }
+        if options.hasButtons { send(.select) } else if !options.isInMenu || options.isInOpening { showOptions() }
     }
 
     private func playPause() {
         guard let session, let options = navigator?.options else { return }
-        if options.canResume { return send(.resume) }
+        if options.canResume, options.hasButtons { return send(.resume) }
         if session.isPaused, transport.target != nil { return goToTarget() }
         session.setPaused(!session.isPaused)
         if session.place != nil {
@@ -517,6 +526,7 @@ final class PlayerViewController: UIViewController {
             guard let self else { return }
             if action == .close { return self.close() }
             self.dismiss(animated: true)
+            if action == .skipOpening { return self.skipOpening() }
             if action == .discMenu, !session.openDiscMenu() { self.status.show("This disc has no menu") }
         }
         let options = UIHostingController(rootView: view)

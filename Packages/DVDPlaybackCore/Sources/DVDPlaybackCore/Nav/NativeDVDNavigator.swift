@@ -98,6 +98,39 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
     /// Open the disc's own menu. Returns false if it has none.
     public func openDiscMenu() -> Bool { lock.withLock { vm.callMenu() } }
 
+    /// Skip the part of a menu before its buttons. Returns false if there is none.
+    public func skipOpening() async throws -> Bool {
+        let plan = lock.withLock { () -> (start: UInt32, last: UInt32, set: VOBSet, jumps: Int)? in
+            guard vm.isInOpening, let start = vm.currentVOBUStart else { return nil }
+            return (start, vm.currentPGC.cellPlaybackTable[vm.currentCellIndex].lastVOBUStartSector, currentSet, vm.userJumpCount)
+        }
+        guard let plan else { return false }
+        let map = switch plan.set {
+        case .vtsMenu(let vts): try await VOBFileMap.forVTSMenuVOBs(vtsNumber: vts, provider: provider)
+        default: try await VOBFileMap.forMenuVOBs(provider: provider)
+        }
+        // The buttons may come later in this cell. Start where there is also a picture.
+        var sector = plan.start, picture = plan.start, target: UInt32?
+        for _ in 0..<1000 {
+            guard let place = map.resolve(sector: sector),
+                  let nav = NavPack(try await provider.readFile(name: place.filename, offset: place.byteOffset, length: 2048))
+            else { break }
+            if nav.hasVideo { picture = sector }
+            if nav.highlights != nil {
+                target = picture
+                break
+            }
+            guard sector < plan.last, let next = nav.nextVOBU else { break }
+            sector += UInt32(next)
+        }
+        return lock.withLock {
+            // The buttons may have appeared in the meantime.
+            guard vm.userJumpCount == plan.jumps, currentSet == plan.set, vm.isInOpening else { return false }
+            vm.skipOpening(to: target)
+            return true
+        }
+    }
+
     // MARK: - Seeking
 
     /// Where the place being read is in the film, and how long the film is, in seconds. Nil in menus.
@@ -174,6 +207,7 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
             result.isInMenu = vm.isInMenu
             result.hasButtons = vm.highlights != nil
             result.canResume = vm.isInMenu && vm.canResume
+            result.isInOpening = vm.isInOpening
             guard vm.domain == .title else { return result }
             result.audioTracks = vm.audioTracks.map { .init(audio: $0, attributes: item(vts?.audioAttributes, $0)) }.numbered()
             result.audioTrack = vm.selectedAudioTrack

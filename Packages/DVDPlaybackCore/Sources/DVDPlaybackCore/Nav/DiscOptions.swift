@@ -17,6 +17,8 @@ public struct DiscOptions: Sendable, Equatable {
     public var hasButtons = false
     /// Whether a film waits behind the menu.
     public var canResume = false
+    /// A menu is playing a part without buttons.
+    public var isInOpening = false
     public var audioTracks: [Track] = []
     public var audioTrack: Int?
     public var subtitleTracks: [Track] = []

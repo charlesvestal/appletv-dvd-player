@@ -5,7 +5,7 @@ struct HelpView: View {
     @State private var showsLicense = false
 
     private static let controls = [
-        ("arrow.left.and.right", "Left, right", "Skip 10 seconds. Hold to skip a chapter."),
+        ("arrow.left.and.right", "Left, right", "Skip 10 seconds. Hold to skip a chapter. Right also skips the opening of a disc menu."),
         ("circle.circle", "Select", "Sound, subtitles, picture, angle and chapters. Hold for these in a disc menu."),
         ("playpause", "Play/Pause", "Pause. Then press or swipe left and right to choose a time, and press Play to go there."),
         ("chevron.backward", "Back", "Go up one level: from the film to its menu, and on to the list."),

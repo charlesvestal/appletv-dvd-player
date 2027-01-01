@@ -56,6 +56,8 @@ public struct NavPack: Sendable, Equatable {
     /// Distance in sectors to the matching VOBU of each angle, for angle changes with a jump.
     public var nonSeamlessAngles: [Int?] = []
     public var highlights: ButtonHighlights?
+    /// False if the VOBU has no picture of its own, so the last one stays.
+    public var hasVideo = true
     /// Seconds from the start of the cell to this VOBU.
     public var cellElapsed = 0.0
     /// VOBUs of the same cell at certain distances in time, for seeking. Seconds and sectors
@@ -111,6 +113,7 @@ public struct NavPack: Sendable, Equatable {
 
         sector = u32(dsi + 0x04)
         remainingSectors = u32(dsi + 0x08)
+        hasVideo = u32(dsi + 0x0C) != 0
         isInterleavedUnitEnd = u16(dsi + 0x20) & 0x5000 == 0x5000
         seamlessAngles = (0..<9).map { angleOffset(dsi + 0xB4 + $0 * 6) }
         let next = Int(u32(dsi + 0xEA + 0x50) & 0x3FFF_FFFF)

@@ -16,7 +16,7 @@ extension PictureMode {
 
 /// Audio, subtitles, picture, angle and chapter, over the running film.
 struct OptionsView: View {
-    enum Action { case discMenu, close, done }
+    enum Action { case skipOpening, discMenu, close, done }
 
     let title: String
     let navigator: NativeDVDNavigator
@@ -35,6 +35,9 @@ struct OptionsView: View {
                 }
             }
             HStack(spacing: 24) {
+                if options.isInOpening {
+                    Button { perform(.skipOpening) } label: { Label("Skip to Menu", systemImage: "forward.end") }
+                }
                 if options.canResume {
                     Button { send(.resume) } label: { Label("Resume Film", systemImage: "play.fill") }
                 }

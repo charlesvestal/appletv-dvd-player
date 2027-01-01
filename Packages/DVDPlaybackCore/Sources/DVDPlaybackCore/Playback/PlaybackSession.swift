@@ -82,6 +82,13 @@ public final class PlaybackSession: @unchecked Sendable {
         return true
     }
 
+    /// Skip the part of a menu before its buttons. Returns false if there is none.
+    public func skipOpening() async throws -> Bool {
+        guard let navigator = navigator as? NativeDVDNavigator, try await navigator.skipOpening() else { return false }
+        state.withLock { $0.commandCount += 1 }
+        return true
+    }
+
     public func playChapter(_ number: Int) {
         (navigator as? NativeDVDNavigator)?.playChapter(number)
         state.withLock { $0.commandCount += 1 }

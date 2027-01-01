@@ -27,6 +27,8 @@ final class BackTests: XCTestCase {
                                   buttons: menu.highlights.buttons.map { [$0.xStart, $0.yStart, $0.xEnd, $0.yEnd] },
                                   commands: menu.highlights.buttons.map(\.command))
                 }
+                // Some menus start with a minute of animation.
+                if packs > 20 { _ = try await navigator.skipOpening() }
             case .stillFrame: try await navigator.stillSkip()
             case .stop: return nil
             default: break
