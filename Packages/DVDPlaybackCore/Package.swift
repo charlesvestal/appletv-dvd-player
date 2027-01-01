@@ -11,7 +11,7 @@ let package = Package(
     dependencies: [
         .package(path: "../DVDKit"),
         .package(path: "../DVDBridges"),
-        .package(url: "https://github.com/amosavian/AMSMB2", from: "3.4.0"),
+        .package(url: "https://github.com/amosavian/AMSMB2", from: "4.0.3"),
     ],
     targets: [
         .target(
