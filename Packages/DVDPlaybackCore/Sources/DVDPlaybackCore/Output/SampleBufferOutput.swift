@@ -32,7 +32,7 @@ public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
 
     /// Pictures shown and pictures that came too late for the screen, for diagnosis.
     public func pictureCounts() async -> (total: Int, dropped: Int)? {
-        guard #available(macOS 14.4, *), let metrics = try? await video.videoPerformanceMetrics else { return nil }
+        guard #available(macOS 14.4, *), let metrics = await video.videoPerformanceMetrics else { return nil }
         return (metrics.totalNumberOfFrames, metrics.numberOfDroppedFrames)
     }
 

@@ -9,13 +9,20 @@ private let log = Logger(subsystem: "com.dvdplayer", category: "Display")
 /// tvOS does this only if Match Frame Rate is on in its settings.
 @MainActor
 enum DisplayRate {
-    private static var window: UIWindow? {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow
+    private static var manager: AVDisplayManager? {
+        // AVKit adds the property to UIWindow, but it is loaded only if the app uses a class of it.
+        guard NSStringFromClass(AVDisplayManager.self).isEmpty == false else { return nil }
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow
+        guard let window, window.responds(to: #selector(getter: UIWindow.avDisplayManager)) else { return nil }
+        return window.avDisplayManager
     }
 
     /// Ask for a rate and wait until the TV has switched.
     static func match(_ rate: Double) async {
-        guard let manager = window?.avDisplayManager else { return }
+        guard let manager else {
+            log.error("No display manager")
+            return
+        }
         guard manager.isDisplayCriteriaMatchingEnabled else {
             log.info("Match Frame Rate is off")
             return
@@ -38,5 +45,5 @@ enum DisplayRate {
     }
 
     /// Return to the normal rate.
-    static func reset() { window?.avDisplayManager.preferredDisplayCriteria = nil }
+    static func reset() { manager?.preferredDisplayCriteria = nil }
 }
