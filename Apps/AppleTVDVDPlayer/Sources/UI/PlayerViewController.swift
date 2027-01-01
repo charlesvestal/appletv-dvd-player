@@ -250,14 +250,19 @@ final class PlayerViewController: UIViewController {
     }
 
     #if DEBUG
-    /// Print dropped pictures, to read with `devicectl device process launch --console`.
+    /// Save counts of dropped pictures to Library/Caches/pictures.txt, to read with
+    /// `devicectl device copy from --domain-type appDataContainer`.
     private func reportPictures() {
         Task { [weak self] in
-            var last = (total: 0, dropped: 0)
+            var last = (total: 0, dropped: 0), lines: [String] = []
+            let file = URL.cachesDirectory.appending(path: "pictures.txt")
             while let self, playback?.isCancelled == false {
                 if let counts = await output.pictureCounts() {
-                    print("PICTURES +\(counts.total - last.total), dropped +\(counts.dropped - last.dropped), all \(counts),",
-                          "screen \(UIScreen.main.maximumFramesPerSecond) Hz, waiting \(session?.isWaiting == true)")
+                    let now = Date().formatted(date: .omitted, time: .standard)
+                    lines.append("\(now) film \(Int(session?.place?.elapsed ?? -1)) s, +\(counts.total - last.total) pictures, "
+                        + "+\(counts.dropped - last.dropped) dropped, screen \(UIScreen.main.maximumFramesPerSecond) Hz, "
+                        + "waiting \(session?.isWaiting == true)")
+                    try? lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
                     last = counts
                 }
                 try? await Task.sleep(for: .seconds(5))
