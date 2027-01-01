@@ -16,7 +16,8 @@ public final class PlaybackSession: @unchecked Sendable {
     public weak var delegate: PlaybackSessionDelegate?
 
     /// How far to decode ahead of the picture.
-    private static let lead = PlaybackTimeline.second
+    /// A disc can store sound up to a second after the picture it belongs to, so this must be longer.
+    private static let lead = PlaybackTimeline.second * 3 / 2
     /// How much to decode before the clock starts.
     private static let preroll = PlaybackTimeline.second * 2 / 5
 
