@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 : "${ASC_KEY_ID:?set it in .deploy.local}" "${ASC_ISSUER_ID:?set it in .deploy.local}"
 
 OUT="$PWD/build/testflight"
-ARCHIVE="$OUT/LocalDVD.xcarchive"
+ARCHIVE="$OUT/DVDPlayer.xcarchive"
 KEY=(-allowProvisioningUpdates
     -authenticationKeyPath "${ASC_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8}"
     -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
