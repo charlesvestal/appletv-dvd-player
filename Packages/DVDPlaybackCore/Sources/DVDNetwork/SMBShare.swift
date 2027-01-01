@@ -82,6 +82,8 @@ public actor SMBShare: SMBFiles {
     private let login: SMBLogin
     private let name: String
     private var manager: SMB2Manager?
+    /// The login and the share are right, so a failure to connect is likely to pass.
+    private var hasConnected = false
     private var connecting: Task<SMB2Manager, Error>?
 
     public init(login: SMBLogin, name: String) {
@@ -101,8 +103,13 @@ public actor SMBShare: SMBFiles {
         defer { connecting = nil }
         let result = try await task.value
         manager = result
+        hasConnected = true
         return result
     }
+
+    /// Use a new connection from now on. The system ends connections while the app is in the
+    /// background.
+    public func reconnect() { manager = nil }
 
     private func perform<T: Sendable>(_ work: @Sendable (SMB2Manager) async throws -> T) async throws -> T {
         var delay = Duration.milliseconds(250)
@@ -113,20 +120,34 @@ public actor SMBShare: SMBFiles {
                 used = manager
                 return try await work(manager)
             } catch {
-                guard attempt < 5, Self.canRetry(error) else { throw error }
+                let retries = used == nil && hasConnected ? Self.connectionRetries(error) : Self.canRetry(error) ? 4 : 0
+                guard attempt <= retries else { throw error }
                 log.error("Attempt \(attempt) failed, connecting again: \(error)")
                 if let used, used === manager { manager = nil }
                 try await Task.sleep(for: delay)
-                delay *= 2
+                delay = min(delay * 2, .seconds(2))
             }
         }
         fatalError("unreachable")
     }
 
+    /// After the Apple TV wakes up, the network can take a while to find the server again.
+    private static func connectionRetries(_ error: any Error) -> Int {
+        if error is CancellationError { return 0 }
+        switch SMBProblem(error) {
+        case .wrongPassword, .noAccess, .noSuchShare: return 0
+        case .serverNotFound, nil: break
+        }
+        // These attempts take long themselves.
+        let timedOut = (error as? URLError)?.code == .timedOut || (error as? POSIXError)?.code == .ETIMEDOUT
+        return timedOut ? 2 : 9
+    }
+
     private static func canRetry(_ error: any Error) -> Bool {
         if error is CancellationError || error is URLError { return false }
         if SMBProblem(error) != nil { return false }
-        let permanent: [POSIXErrorCode] = [.ENOENT, .EACCES, .EPERM, .ENOTDIR, .EISDIR, .EINVAL, .ECONNREFUSED, .EAUTH]
+        // EPERM is not here, because the library also reports a dropped connection as -1.
+        let permanent: [POSIXErrorCode] = [.ENOENT, .EACCES, .ENOTDIR, .EISDIR, .EINVAL, .ECONNREFUSED, .EAUTH]
         return !permanent.contains { (error as? POSIXError)?.code == $0 }
     }
 

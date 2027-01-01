@@ -102,6 +102,8 @@ public final class DVDVirtualMachine: @unchecked Sendable {
     /// The VOBU before the current one in this cell. Reading runs ahead of the picture,
     /// so this is where a title resumes after a menu.
     private var previousVOBU: UInt32?
+    /// The last VOBU of this cell with a picture. A menu can hold that picture for a long time.
+    private var pictureVOBU: UInt32?
     private var resumePoint: ResumePoint?
     /// The menu on screen, or the last one before a film.
     private var menu: MenuPlace?
@@ -237,6 +239,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         }
         phase = .cell
         previousVOBU = nil
+        pictureVOBU = nil
         beginVOBU(cells[currentCellIndex].firstVOBUStartSector)
         updateChapter()
     }
@@ -263,6 +266,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         guard let nav, let current = vobu else { return }
         vobu?.nav = nav
         vobu?.end = current.start + nav.remainingSectors
+        if nav.hasVideo { pictureVOBU = current.start }
 
         if domain == .title, let pressed = pressedMenu {
             menusAbove.append(pressed)
@@ -297,6 +301,7 @@ public final class DVDVirtualMachine: @unchecked Sendable {
             if offsets.indices.contains(index), let offset = offsets[index],
                let sector = UInt32(exactly: Int(current.start) + offset) {
                 currentCellIndex = target
+                pictureVOBU = nil
                 beginVOBU(sector)
                 return .cellChange
             }
@@ -463,8 +468,25 @@ public final class DVDVirtualMachine: @unchecked Sendable {
         currentCellIndex = index
         phase = .cell
         previousVOBU = nil
+        pictureVOBU = nil
         beginVOBU(sector)
         updateChapter()
+        userJumpCount += 1
+    }
+
+    /// Read the picture on screen again, and go on from there. In a film, the bookmark is the
+    /// place on screen, because reading runs ahead of it.
+    public func replay(at bookmark: DVDBookmark? = nil) {
+        if let bookmark, domain == .title, bookmark.vtsIndex == currentVTSIndex, bookmark.pgcIndex == currentPGCIndex,
+           currentPGC.cellPlaybackTable.indices.contains(bookmark.cellIndex) {
+            return seek(cell: bookmark.cellIndex, sector: bookmark.sector)
+        }
+        guard vobu != nil, phase == .cell || phase == .cellStill || phase == .pgcStill else { return }
+        let sector = pictureVOBU ?? currentPGC.cellPlaybackTable[currentCellIndex].firstVOBUStartSector
+        phase = .cell
+        previousVOBU = nil
+        keepsHighlight = highlights != nil
+        beginVOBU(sector)
         userJumpCount += 1
     }
 

@@ -43,6 +43,10 @@ final class PlayerViewController: UIViewController {
     private var startsAt: DVDBookmark?
     private var savedAt = Date()
     private var waitingSince: Date?
+    /// Set while another app or the system has the screen.
+    private var left: (wasPaused: Bool, lostPicture: Bool)?
+    /// Playback failed while the app was in the background.
+    private var failedInBackground = false
     /// -1 or 1 while left or right is down.
     private var arrow = 0.0
     private var arrowWasHeld = false
@@ -130,7 +134,11 @@ final class PlayerViewController: UIViewController {
         back.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
         view.addGestureRecognizer(back)
         NotificationCenter.default.addObserver(
-            self, selector: #selector(pause), name: UIApplication.willResignActiveNotification, object: nil)
+            self, selector: #selector(appLeaves), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appLosesPicture), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appReturns), name: UIApplication.didBecomeActiveNotification, object: nil)
         play()
     }
 
@@ -279,6 +287,10 @@ final class PlayerViewController: UIViewController {
         spinner.stopAnimating()
         hideTransport()
         transport.isVisible = false
+        if left?.lostPicture == true {
+            failedInBackground = true
+            return
+        }
         let message: String
         switch error {
         case ISOImageError.noDVD, DVDDiscLoaderError.vmgNotFound: message = "There is no DVD here."
@@ -288,11 +300,7 @@ final class PlayerViewController: UIViewController {
         }
         let alert = UIAlertController(title: "Cannot Play “\(disc.title)”", message: message, preferredStyle: .alert)
         let retry = UIAlertAction(title: "Try Again", style: .default) { [weak self] _ in
-            guard let self else { return }
-            startsAt = lastPlace?.bookmark ?? startsAt
-            output.flush(at: 0)
-            spinner.startAnimating()
-            play()
+            self?.restart()
         }
         alert.addAction(retry)
         alert.preferredAction = retry
@@ -309,9 +317,43 @@ final class PlayerViewController: UIViewController {
         presentingViewController?.dismiss(animated: true)
     }
 
-    @objc private func pause() {
+    // MARK: - Leaving the app
+
+    @objc private func appLeaves() {
+        left = (session?.isPaused ?? false, false)
         session?.setPaused(true)
         savePlace()
+    }
+
+    @objc private func appLosesPicture() { left?.lostPicture = true }
+
+    /// The system drops the picture and the connection while the app is in the background.
+    @objc private func appReturns() {
+        guard let (wasPaused, lostPicture) = left else { return }
+        left = nil
+        // A film waits for the viewer. A menu goes on, because nothing shows that it is paused.
+        let isPaused = wasPaused || session?.place != nil
+        guard lostPicture else {
+            session?.setPaused(isPaused)
+            return
+        }
+        Task {
+            await (share as? SMBShare)?.reconnect()
+            if failedInBackground {
+                failedInBackground = false
+                return restart()
+            }
+            guard let session else { return }
+            _ = try? SampleBufferOutput.prepareAudio()
+            session.redraw(paused: isPaused)
+        }
+    }
+
+    private func restart() {
+        startsAt = lastPlace?.bookmark ?? startsAt
+        output.flush(at: 0)
+        spinner.startAnimating()
+        play()
     }
 
     // MARK: - Remote

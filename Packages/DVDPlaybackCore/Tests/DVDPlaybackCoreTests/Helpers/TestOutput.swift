@@ -70,8 +70,8 @@ final class TestOutput: PlaybackOutput, @unchecked Sendable {
         }
     }
 
-    func flush(at time: Int64) {
-        overlay.clear()
+    func flush(at time: Int64, keepsOverlay: Bool) {
+        if !keepsOverlay { overlay.clear() }
         lock.withLock {
             state.base = time
             state.started = nil

@@ -150,6 +150,9 @@ public final class NativeDVDNavigator: PlaybackNavigatorProtocol, @unchecked Sen
     /// Continue at a bookmark. Returns false if it does not belong to this disc.
     public func open(_ bookmark: DVDBookmark) -> Bool { lock.withLock { vm.open(bookmark) } }
 
+    /// Read the picture on screen again, and go on from there.
+    public func replay(at bookmark: DVDBookmark?) { lock.withLock { vm.replay(at: bookmark) } }
+
     /// Go to a time in the film, in seconds. Returns false if that is not possible here.
     public func seek(to time: Double) async throws -> Bool {
         let plan = lock.withLock { () -> (cell: Int, elapsed: Double, sector: UInt32, first: UInt32, last: UInt32, set: VOBSet, jumps: Int)? in

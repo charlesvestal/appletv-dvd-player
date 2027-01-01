@@ -14,6 +14,10 @@ public protocol PlaybackOutput: AnyObject, Sendable {
     func enqueue(_ overlay: Overlay.Change, at time: Int64)
     func setRunning(_ running: Bool)
     /// Drop everything that is queued, and stop the clock at a time. The last picture stays.
-    func flush(at time: Int64)
+    func flush(at time: Int64, keepsOverlay: Bool)
     func stop()
+}
+
+extension PlaybackOutput {
+    public func flush(at time: Int64) { flush(at: time, keepsOverlay: false) }
 }

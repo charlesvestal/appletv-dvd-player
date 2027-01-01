@@ -58,11 +58,11 @@ public final class SampleBufferOutput: PlaybackOutput, @unchecked Sendable {
 
     public func setRunning(_ running: Bool) { synchronizer.rate = running ? 1 : 0 }
 
-    public func flush(at time: Int64) {
+    public func flush(at time: Int64, keepsOverlay: Bool) {
         synchronizer.setRate(0, time: CMTime(value: time, timescale: 90_000))
         video.flush()
         audio.flush()
-        overlay.clear()
+        if !keepsOverlay { overlay.clear() }
     }
 
     public func stop() {

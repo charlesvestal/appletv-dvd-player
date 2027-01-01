@@ -27,6 +27,33 @@ final class SeekTests: XCTestCase {
         return false
     }
 
+    /// Coming back to the app reads the picture on screen again, and changes nothing else.
+    func testReplay() async throws {
+        for disc in try Self.discs() {
+            let name = disc.deletingLastPathComponent().lastPathComponent
+            let navigator = try await NativeDVDNavigator(provider: FolderProvider(folder: disc))
+            var menus = 0, films = 0
+            for _ in 0..<60 {
+                guard try await Self.advance(navigator) else { break }
+                let options = navigator.options, menu = navigator.menuState, block = navigator.lastBlockData()
+                let bookmark = navigator.bookmark
+                navigator.replay(at: bookmark)
+                guard case .hopChannel = try await navigator.nextEvent() else { XCTFail("\(name): no jump"); break }
+                // Until the same place comes again.
+                var found = false
+                while !found, try await Self.advance(navigator) {
+                    found = navigator.lastBlockData() == block
+                    if bookmark != nil { break }
+                }
+                XCTAssertTrue(found, name)
+                XCTAssertEqual(navigator.options, options, name)
+                XCTAssertEqual(navigator.menuState?.selected, menu?.selected, name)
+                if options.isInMenu { menus += 1 } else { films += 1 }
+            }
+            print("REPLAY \(name): \(menus) in menus, \(films) in films")
+        }
+    }
+
     func testSeekAndBookmark() async throws {
         let results = try await withThrowingTaskGroup(of: [String].self) { group in
             for disc in try Self.discs() { group.addTask { try await Self.check(disc) } }

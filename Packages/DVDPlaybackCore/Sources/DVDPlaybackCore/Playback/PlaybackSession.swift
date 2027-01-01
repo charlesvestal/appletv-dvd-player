@@ -23,6 +23,8 @@ public final class PlaybackSession: @unchecked Sendable {
     private struct State {
         var isRunning = false
         var isPaused = false
+        /// The command that asked to show the current place again, and whether to pause there.
+        var redraw: (command: Int, paused: Bool)?
         /// Goes up with every user command, to end a wait early.
         var commandCount = 0
         /// Times on the clock, and the place in the film that appears then.
@@ -52,6 +54,12 @@ public final class PlaybackSession: @unchecked Sendable {
     private var decoderHasVideo = false
     private var vobuHasVideo = false
     private var pictureShown = false
+    /// Time of the first picture after a jump. The clock has to get there before it can pause.
+    private var firstPicture: Int64?
+    /// The picture on screen and those queued after it.
+    private var pictures: [(time: Int64, frame: VideoFrame)] = []
+    /// The next VOBU belongs to what the overlay shows.
+    private var keepsOverlay = false
     private var subpictureStream: SubpictureStream?
 
     public init(navigator: any DVDNavigatorProtocol, decoder: any DVDDecoderProtocol,
@@ -134,7 +142,20 @@ public final class PlaybackSession: @unchecked Sendable {
     public var isPaused: Bool { state.withLock { $0.isPaused } }
 
     public func setPaused(_ paused: Bool) {
-        state.withLock { $0.isPaused = paused }
+        state.withLock {
+            $0.isPaused = paused
+            $0.redraw?.paused = paused
+        }
+    }
+
+    /// Show the current place again, after the system dropped the picture.
+    public func redraw(paused: Bool) {
+        (navigator as? NativeDVDNavigator)?.replay(at: place?.bookmark)
+        state.withLock {
+            $0.isPaused = paused
+            $0.commandCount += 1
+            $0.redraw = ($0.commandCount, paused)
+        }
     }
 
     public func stop() {
@@ -187,16 +208,27 @@ public final class PlaybackSession: @unchecked Sendable {
 
     /// The user jumped somewhere. Drop what is queued so the new place appears at once.
     private func jump() {
+        // The disc may not send the subtitles or the button shapes on screen again.
+        let redraw = state.withLock { state in
+            defer { state.redraw = nil }
+            return state.redraw.flatMap { $0.command == state.commandCount ? $0 : nil }
+        }
+        keepsOverlay = redraw != nil
         decoder.flush()
         decoderHasVideo = false
         pictureShown = false
+        firstPicture = nil
         subpicture.reset()
         startTime = output.time
-        output.flush(at: startTime)
+        let picture = redraw == nil ? nil : pictures.last { $0.time <= startTime }?.frame
+        pictures = []
+        output.flush(at: startTime, keepsOverlay: keepsOverlay)
         timeline = PlaybackTimeline(start: startTime)
         clockStarted = false
+        // The disc may hold a picture from long before this place.
+        if let picture { enqueue(picture, at: startTime - 1) }
         state.withLock {
-            $0.isPaused = false
+            $0.isPaused = redraw?.paused ?? false
             $0.places = []
             $0.queuedUntil = nil
         }
@@ -233,8 +265,9 @@ public final class PlaybackSession: @unchecked Sendable {
         if timeline.didRestart {
             // Another recording: what the overlay showed does not belong to it.
             subpicture.reset()
-            output.enqueue(.subpicture(nil, palette: []), at: start)
+            if !keepsOverlay { output.enqueue(.subpicture(nil, palette: []), at: start) }
         }
+        keepsOverlay = false
         // Buttons can appear later than the VOBU that announces them.
         var highlightTime = start
         if let highlights = nav.highlights, highlights.isNew, let time = timeline.map(Int64(highlights.startPTS)),
@@ -253,7 +286,8 @@ public final class PlaybackSession: @unchecked Sendable {
         let commands = state.withLock { $0.commandCount }
         while true {
             let (state, now) = (state.withLock { $0 }, output.time)
-            if output.isRunning == state.isPaused { output.setRunning(!state.isPaused) }
+            let runs = !state.isPaused || now < (firstPicture ?? now)
+            if output.isRunning != runs { output.setRunning(runs) }
             guard state.isRunning, state.commandCount == commands, now < time else { return }
             // Look often enough to react to the remote quickly.
             try await Task.sleep(for: .milliseconds(min(20, max(1, (time - now) / 90))))
@@ -322,9 +356,17 @@ public final class PlaybackSession: @unchecked Sendable {
 
     private func show(_ frames: [VideoFrame]) {
         for frame in frames {
-            if let time = timeline.time(of: frame) { output.enqueue(frame, at: time) }
+            if let time = timeline.time(of: frame) { enqueue(frame, at: time) }
             pictureShown = true
         }
+    }
+
+    private func enqueue(_ frame: VideoFrame, at time: Int64) {
+        output.enqueue(frame, at: time)
+        if firstPicture == nil { firstPicture = time }
+        let now = output.time
+        if let current = pictures.lastIndex(where: { $0.time <= now }) { pictures.removeFirst(current) }
+        pictures.append((time, frame))
     }
 
     private func play(_ frames: [AudioFrame]) {
