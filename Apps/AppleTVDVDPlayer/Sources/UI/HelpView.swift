@@ -39,11 +39,17 @@ struct HelpView: View {
 
 private struct LicenseView: View {
     private static let introduction = """
-        This app uses these libraries under the GNU Lesser General Public License, version 2.1:
+        This app uses these libraries under the GNU Lesser General Public License, version 2.1. \
+        Each is a separate framework in the app, and you may replace it with your own version.
 
-        FFmpeg 7.1, ffmpeg.org
-        AMSMB2 by Amir Abbas Mousavian, github.com/amosavian/AMSMB2
-        libsmb2 by Ronnie Sahlberg, github.com/sahlberg/libsmb2
+        FFmpeg 7.1.3, ffmpeg.org. Copyright the FFmpeg developers.
+        AMSMB2 4.0.3, github.com/amosavian/AMSMB2. Copyright Amir Abbas Mousavian.
+        libsmb2, github.com/sahlberg/libsmb2. Copyright Ronnie Sahlberg. Part of the AMSMB2 framework.
+
+        The exact source of each library, how it was built and how to replace it:
+        github.com/charlesvestal/appletv-dvd-player
+
+        This software is based in part on the work of the Independent JPEG Group.
         """
 
     private let paragraphs: [String] = {

@@ -3,6 +3,7 @@
 
 # Third-party build outputs
 ThirdParty/lib/
+Packages/DVDBridges/FFmpeg.xcframework/
 ThirdParty/include/
 .build-third-party/
 

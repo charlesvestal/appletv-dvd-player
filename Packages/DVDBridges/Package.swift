@@ -14,22 +14,12 @@ let package = Package(
     targets: [
         .target(
             name: "CFFmpegBridge",
+            dependencies: ["FFmpeg"],
             path: "CFFmpegBridge",
             publicHeadersPath: "include",
-            cSettings: [.unsafeFlags(["-I\(thirdParty)/include"])],
-            linkerSettings: [
-                // A package cannot tell the tvOS device from the simulator, so the Xcode
-                // project sets the library path for tvOS.
-                .unsafeFlags(["-L\(thirdParty)/lib/macosx"], .when(platforms: [.macOS])),
-                .linkedLibrary("avfilter"),
-                .linkedLibrary("avcodec"),
-                .linkedLibrary("swresample"),
-                .linkedLibrary("swscale"),
-                .linkedLibrary("avutil"),
-                .linkedLibrary("z"),
-                .linkedLibrary("bz2"),
-                .linkedLibrary("iconv"),
-            ]
+            cSettings: [.unsafeFlags(["-I\(thirdParty)/include"])]
         ),
+        // A dynamic framework, as the LGPL prefers. Made by scripts/build-third-party.sh.
+        .binaryTarget(name: "FFmpeg", path: "FFmpeg.xcframework"),
     ]
 )
