@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DEVICE="${1:-Living Room}"
-BUNDLE_ID="com.example.dvdplayer.AppleTVDVDPlayer"
+BUNDLE_ID="com.vestal.localdvd"
 BUILD="$PWD/build/apple-tv"
 
 echo "Building..."

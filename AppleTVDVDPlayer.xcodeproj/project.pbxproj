@@ -285,6 +285,7 @@
 		904E58FBBDFBD5843B9B6308 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = J4722B5MJW;
 				INFOPLIST_FILE = Apps/AppleTVDVDPlayer/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -293,7 +294,8 @@
 				);
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/ThirdParty/lib/$(PLATFORM_NAME)";
 				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.dvdplayer.AppleTVDVDPlayer;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.vestal.localdvd;
 				SDKROOT = appletvos;
 				TARGETED_DEVICE_FAMILY = 3;
 			};
@@ -302,6 +304,7 @@
 		C6A05B5A440A0F31FA0D083A /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = J4722B5MJW;
 				INFOPLIST_FILE = Apps/AppleTVDVDPlayer/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -310,7 +313,8 @@
 				);
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/ThirdParty/lib/$(PLATFORM_NAME)";
 				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.dvdplayer.AppleTVDVDPlayer;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.vestal.localdvd;
 				SDKROOT = appletvos;
 				TARGETED_DEVICE_FAMILY = 3;
 			};

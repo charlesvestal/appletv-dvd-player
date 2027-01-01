@@ -18,3 +18,6 @@ xcuserdata/
 
 # Login for tools/run-on-apple-tv.sh
 .nas.env
+
+# App Store Connect key for tools/deploy-testflight.sh
+.deploy.local
